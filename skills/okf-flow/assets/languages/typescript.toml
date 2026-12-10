@@ -7,6 +7,7 @@ ecosystem = "node / vite / vitest / eslint"
 [commands]
 compile = "npm run build"
 lint = "npm run lint"
+format_check = "npm run format:check"
 typecheck = "npm run typecheck"
 test = "npm test"
 

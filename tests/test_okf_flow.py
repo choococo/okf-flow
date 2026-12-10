@@ -37,6 +37,7 @@ def run_cli(*args: str, cwd: Path | None = None) -> tuple[int, dict | str]:
 def complete_artifact(path: Path, extra_body: str = "") -> None:
     raw = path.read_text(encoding="utf-8")
     import re
+
     filled = re.sub(
         r"<!-- TODO:.*?-->",
         "已完成本阶段核对与客观记录，满足门禁要求。",
@@ -190,20 +191,39 @@ class OkfFlowTests(unittest.TestCase):
 
         # Rework loop P5 -> G3 allowed without passing P5 gate
         rc_rework, rw = run_cli(
-            "advance", "--to", "G3", "--note", "fix edge case", "--root", str(self.root), "--run", run_id, "--json"
+            "advance",
+            "--to",
+            "G3",
+            "--note",
+            "fix edge case",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
         )
         self.assertEqual(rc_rework, 0)
         assert isinstance(rw, dict)
         self.assertEqual(rw["to"], "G3")
 
         # Complete G3 -> G4 -> P5 -> P6 -> P7 -> P8
-        for stage_file in ("g3-walkthrough.md", "g4-test.md", "p5-review.md", "p6-test-plan.md", "p7-verify.md"):
+        for stage_file in (
+            "g3-walkthrough.md",
+            "g4-test.md",
+            "p5-review.md",
+            "p6-test-plan.md",
+            "p7-verify.md",
+        ):
             complete_artifact(run_dir / stage_file, "PASS")
             self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
 
         # Now at P8: tag_release & create_pr guards pass
-        self.assertEqual(run_cli("guard", "tag_release", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
-        self.assertEqual(run_cli("guard", "create_pr", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        self.assertEqual(
+            run_cli("guard", "tag_release", "--root", str(self.root), "--run", run_id, "--json")[0], 0
+        )
+        self.assertEqual(
+            run_cli("guard", "create_pr", "--root", str(self.root), "--run", run_id, "--json")[0], 0
+        )
 
         # gh-release plan & dry-run tag/watch/pr work cleanly
         rc_plan, plan = run_cli("gh-release", "plan", "--root", str(self.root), "--run", run_id, "--json")
@@ -219,7 +239,9 @@ class OkfFlowTests(unittest.TestCase):
         self.assertIn("G1 Scope", pr_dry["body_preview"])
 
         # pr --execute must block because ci_status is not success
-        rc_pr_exec, _ = run_cli("gh-release", "pr", "--execute", "--root", str(self.root), "--run", run_id, "--json")
+        rc_pr_exec, _ = run_cli(
+            "gh-release", "pr", "--execute", "--root", str(self.root), "--run", run_id, "--json"
+        )
         self.assertEqual(rc_pr_exec, 1)
 
         # Complete P8 -> DONE
@@ -231,7 +253,9 @@ class OkfFlowTests(unittest.TestCase):
         self.assertEqual(done["status"], "completed")
 
     def test_security_scan_blocks_secrets_and_allows_placeholders(self) -> None:
-        _, started = run_cli("start", "sec-test", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "sec-test", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
         assert isinstance(started, dict)
         run_id = started["run_id"]
         art = Path(started["artifact"])
@@ -277,7 +301,15 @@ class OkfFlowTests(unittest.TestCase):
 
     def test_debug_track_and_promote_to_dev(self) -> None:
         rc, started = run_cli(
-            "start", "pay-502", "--track", "debug", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+            "start",
+            "pay-502",
+            "--track",
+            "debug",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
         )
         self.assertEqual(rc, 0)
         assert isinstance(started, dict)
@@ -286,7 +318,9 @@ class OkfFlowTests(unittest.TestCase):
         self.assertEqual(started["stage"], "O1")
 
         # Edit code forbidden in O1
-        self.assertEqual(run_cli("guard", "edit_code", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+        self.assertEqual(
+            run_cli("guard", "edit_code", "--root", str(self.root), "--run", run_id, "--json")[0], 1
+        )
 
         # Complete O1 -> O2
         complete_artifact(run_dir / "o1-evidence.md")
@@ -306,7 +340,9 @@ class OkfFlowTests(unittest.TestCase):
     def test_distill_writes_okf_journal(self) -> None:
         brain = Path(self.tmp.name) / "project_brain"
         brain.mkdir(parents=True, exist_ok=True)
-        _, started = run_cli("start", "cache-fix", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "cache-fix", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
         assert isinstance(started, dict)
         run_id = started["run_id"]
 
@@ -330,7 +366,9 @@ class OkfFlowTests(unittest.TestCase):
         self.assertIn(run_id, jtext)
 
     def test_gh_release_execute_blocked_outside_p8(self) -> None:
-        _, started = run_cli("start", "early-tag", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "early-tag", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
         assert isinstance(started, dict)
         rc, _ = run_cli(
             "gh-release", "tag", "--execute", "--root", str(self.root), "--run", started["run_id"], "--json"
@@ -357,7 +395,9 @@ class OkfFlowTests(unittest.TestCase):
         self.assertEqual(prof["mode"], "personal")
         self.assertEqual(prof["provider"], "local")
 
-        _, started = run_cli("start", "quick-fix", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "quick-fix", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
         assert isinstance(started, dict)
         run_id = started["run_id"]
         run_dir = Path(started["run_dir"])
@@ -369,7 +409,14 @@ class OkfFlowTests(unittest.TestCase):
         # Complete G1 with AC-01 and jump over optional G2 directly to G3
         complete_artifact(run_dir / "g1-scope.md", "- [ ] AC-01: Support fast local retry")
         rc_g3, adv = run_cli(
-            "advance", "--approved", "--auto-skip-optional", "--root", str(self.root), "--run", run_id, "--json"
+            "advance",
+            "--approved",
+            "--auto-skip-optional",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
         )
         self.assertEqual(rc_g3, 0)
         assert isinstance(adv, dict)
@@ -392,12 +439,16 @@ class OkfFlowTests(unittest.TestCase):
         self.assertIn("P7", adv_p8["skipped_stages"])
 
         # Local provider watch & pr execute cleanly without gh/glab
-        rc_w, wdata = run_cli("release", "watch", "--execute", "--root", str(self.root), "--run", run_id, "--json")
+        rc_w, wdata = run_cli(
+            "release", "watch", "--execute", "--root", str(self.root), "--run", run_id, "--json"
+        )
         self.assertEqual(rc_w, 0)
         assert isinstance(wdata, dict)
         self.assertEqual(wdata["ci_status"], "local_ok")
 
-        rc_pr, prdata = run_cli("release", "pr", "--execute", "--root", str(self.root), "--run", run_id, "--json")
+        rc_pr, prdata = run_cli(
+            "release", "pr", "--execute", "--root", str(self.root), "--run", run_id, "--json"
+        )
         self.assertEqual(rc_pr, 0)
         assert isinstance(prdata, dict)
         self.assertTrue(Path(prdata["summary_file"]).exists())
@@ -418,20 +469,30 @@ class OkfFlowTests(unittest.TestCase):
             str(self.repo),
             "--json",
         )
-        _, started = run_cli("start", "ac-check", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "ac-check", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
         assert isinstance(started, dict)
         run_id = started["run_id"]
         run_dir = Path(started["run_dir"])
 
         # Define AC-01 and AC-02 in G1
-        complete_artifact(run_dir / "g1-scope.md", "- [ ] AC-01: Idempotent callback\n- [ ] AC-02: Timeout release")
-        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(
+            run_dir / "g1-scope.md", "- [ ] AC-01: Idempotent callback\n- [ ] AC-02: Timeout release"
+        )
+        self.assertEqual(
+            run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")[0], 0
+        )
 
         # In enterprise mode, G2 is REQUIRED and cannot be skipped
-        self.assertEqual(run_cli("advance", "--skip", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+        self.assertEqual(
+            run_cli("advance", "--skip", "--root", str(self.root), "--run", run_id, "--json")[0], 1
+        )
 
         complete_artifact(run_dir / "g2-spec.md")
-        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        self.assertEqual(
+            run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")[0], 0
+        )
         complete_artifact(run_dir / "g3-walkthrough.md")
         self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
         complete_artifact(run_dir / "g4-test.md")
@@ -439,7 +500,9 @@ class OkfFlowTests(unittest.TestCase):
 
         # Missing AC-02 in P5 -> blocked
         complete_artifact(run_dir / "p5-review.md", "- AC-01: PASS — verified\nPASS")
-        rc_missing, vdata = run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")
+        rc_missing, vdata = run_cli(
+            "verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json"
+        )
         self.assertEqual(rc_missing, 1)
         assert isinstance(vdata, dict)
         self.assertTrue(any("AC-02" in e for e in vdata["errors"]))
@@ -447,12 +510,18 @@ class OkfFlowTests(unittest.TestCase):
 
         # Marking AC-02 as GAP -> still blocked
         p5 = run_dir / "p5-review.md"
-        p5.write_text(p5.read_text(encoding="utf-8") + "\n- AC-02: GAP — missing retry test\n", encoding="utf-8")
-        self.assertEqual(run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+        p5.write_text(
+            p5.read_text(encoding="utf-8") + "\n- AC-02: GAP — missing retry test\n", encoding="utf-8"
+        )
+        self.assertEqual(
+            run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")[0], 1
+        )
 
         # Fixing AC-02 to PASS -> passes gate
         p5.write_text(p5.read_text(encoding="utf-8").replace("AC-02: GAP", "AC-02: PASS"), encoding="utf-8")
-        self.assertEqual(run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        self.assertEqual(
+            run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")[0], 0
+        )
         self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
 
         # GitLab provider plan emits glab commands
@@ -463,31 +532,83 @@ class OkfFlowTests(unittest.TestCase):
         self.assertIn("glab mr create", plan["commands"]["pr"])
 
     def test_host_hooks_and_bash_guard(self) -> None:
-        _, started = run_cli("start", "hook-test", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "hook-test", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
         assert isinstance(started, dict)
         run_id = started["run_id"]
 
         # Bash guard blocks --no-verify and force-push to release
         self.assertEqual(
-            run_cli("guard", "bash", "--cmd", "git commit --no-verify -m wip", "--root", str(self.root), "--run", run_id, "--json")[0],
+            run_cli(
+                "guard",
+                "bash",
+                "--cmd",
+                "git commit --no-verify -m wip",
+                "--root",
+                str(self.root),
+                "--run",
+                run_id,
+                "--json",
+            )[0],
             1,
         )
         self.assertEqual(
-            run_cli("guard", "bash", "--cmd", "git push --force origin release", "--root", str(self.root), "--run", run_id, "--json")[0],
+            run_cli(
+                "guard",
+                "bash",
+                "--cmd",
+                "git push --force origin release",
+                "--root",
+                str(self.root),
+                "--run",
+                run_id,
+                "--json",
+            )[0],
             1,
         )
         self.assertEqual(
-            run_cli("guard", "bash", "--cmd", "git status --short", "--root", str(self.root), "--run", run_id, "--json")[0],
+            run_cli(
+                "guard",
+                "bash",
+                "--cmd",
+                "git status --short",
+                "--root",
+                str(self.root),
+                "--run",
+                run_id,
+                "--json",
+            )[0],
             0,
         )
 
         # hook-eval PreToolUse blocks Edit on business code in G1 (exit code 2), allows editing ledger file
         edit_code_payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": "src/service.py"}})
-        rc_blk, _ = run_cli("hook-eval", "PreToolUse", "--root", str(self.root), "--run", run_id, "--payload", edit_code_payload)
+        rc_blk, _ = run_cli(
+            "hook-eval",
+            "PreToolUse",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--payload",
+            edit_code_payload,
+        )
         self.assertEqual(rc_blk, 2)
 
-        edit_art_payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(started["artifact"])}})
-        rc_ok, _ = run_cli("hook-eval", "PreToolUse", "--root", str(self.root), "--run", run_id, "--payload", edit_art_payload)
+        edit_art_payload = json.dumps(
+            {"tool_name": "Edit", "tool_input": {"file_path": str(started["artifact"])}}
+        )
+        rc_ok, _ = run_cli(
+            "hook-eval",
+            "PreToolUse",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--payload",
+            edit_art_payload,
+        )
         self.assertEqual(rc_ok, 0)
 
         # init-hooks --write creates .claude/settings.local.json
@@ -499,6 +620,78 @@ class OkfFlowTests(unittest.TestCase):
         parsed = json.loads(settings_path.read_text(encoding="utf-8"))
         self.assertIn("PreToolUse", parsed["hooks"])
         self.assertIn("Stop", parsed["hooks"])
+
+    def test_commit_and_branch_guards_and_git_hook_install(self) -> None:
+        run_cli(
+            "init-profile",
+            "--mode",
+            "enterprise",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--json",
+        )
+        # Valid Conventional Commit passes; non-conventional or >72 chars blocked
+        self.assertEqual(
+            run_cli(
+                "guard", "commit", "--msg", "feat(auth): add jwt refresh", "--root", str(self.root), "--json"
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            run_cli("guard", "commit", "--msg", "update some files", "--root", str(self.root), "--json")[0],
+            1,
+        )
+        self.assertEqual(
+            run_cli("guard", "commit", "--msg", "feat: " + "x" * 75, "--root", str(self.root), "--json")[0],
+            1,
+        )
+
+        # Bash guard also catches bad `git commit -m "..."` messages
+        self.assertEqual(
+            run_cli("guard", "bash", "--cmd", 'git commit -m "wip fix"', "--root", str(self.root), "--json")[
+                0
+            ],
+            1,
+        )
+        self.assertEqual(
+            run_cli(
+                "guard",
+                "bash",
+                "--cmd",
+                'git commit -m "fix: handle null token"',
+                "--root",
+                str(self.root),
+                "--json",
+            )[0],
+            0,
+        )
+
+        # Branch guard blocks protected branch and mismatched enterprise pattern
+        self.assertEqual(
+            run_cli("guard", "branch", "--branch", "release", "--root", str(self.root), "--json")[0],
+            1,
+        )
+        self.assertEqual(
+            run_cli("guard", "branch", "--branch", "random-branch", "--root", str(self.root), "--json")[0],
+            1,
+        )
+        self.assertEqual(
+            run_cli("guard", "branch", "--branch", "feat/order-timeout", "--root", str(self.root), "--json")[
+                0
+            ],
+            0,
+        )
+
+        # init-hooks --install-git-hooks installs executable commit-msg hook
+        (self.repo / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+        rc_gh, gh_data = run_cli("init-hooks", "--repo-dir", str(self.repo), "--install-git-hooks", "--json")
+        self.assertEqual(rc_gh, 0)
+        assert isinstance(gh_data, dict)
+        hook_file = Path(gh_data["git_commit_msg_hook"])
+        self.assertTrue(hook_file.exists())
+        self.assertIn("guard commit --msg-file", hook_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

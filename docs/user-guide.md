@@ -1,0 +1,190 @@
+# okf-flow 使用手册（User Guide）
+
+> 这份手册回答最常问的 3 个实操问题：**要不要先用 `okf-skill`？个人项目和公司项目分别怎么用？日常每个阶段实际敲什么命令 / 斜杠命令？**
+
+---
+
+## 一、先理清：`okf-flow` 和 `okf-skill` 是什么关系？要不要先初始化 OKF 目录？
+
+**一句话结论：`okf-flow` 可以 100% 独立开箱即用，不需要先装或先跑 `okf-skill`；但配合 `okf-skill` 使用能打通“开发完自动沉淀长期知识”的完整闭环。**
+
+两者的职责分工非常干净：
+
+| 工具 | 管什么 | 目录放哪 | 是否进业务 Git 仓 |
+| :--- | :--- | :--- | :---: |
+| **`okf-flow`（本工具）** | **动态研发过程账本**（每次需求/排障的 G1–P8 / O1–O2 产物、AC 验收矩阵、CI/PR 状态） | 本项目 `.okf-flow/`（个人）或 `~/.okf-flow/workspaces/<repo>/`（公司） | **否**（`.gitignore` 或放仓外） |
+| **`okf-skill`（可选搭档）** | **项目长期知识大脑**（架构 ADR、接口规范、历史踩坑 `gotchas/`、团队约定） | 项目内 `docs/brain/`（由 `/okf-init` 创建） | **是**（随项目共享） |
+
+- **只用 `okf-flow`（零前置依赖）**：执行 `init-profile` 和 `start` 时，`okf_flow.py` 会**自动初始化自己的 OKF 账本目录**（自带 `index.md`、`profile.toml`、`runs/<run-id>/`），直接就能走完整研发工作流。
+- **组合使用 `okf-skill` + `okf-flow`（推荐完整闭环）**：
+  1. 用 `/okf-init` 在项目里建一个 `docs/brain/`（只需做一次）；
+  2. 在 `profile.toml` 里配一行 `okf_brain = "docs/brain"`；
+  3. 每次开发到 **G1 / P5** 时，按改动文件路径从 `docs/brain/` 召回历史踩坑；
+  4. 每次发布完 **P8**（或排障完 **O2**），执行 `okf_flow.py distill --write-journal`，把本轮经验沉淀进 `docs/brain/journals/` 并经 `/okf-update` 升格为长期规范。
+
+---
+
+## 二、安装到本机 Agent（一次安装，跨仓库复用）
+
+```bash
+cd /path/to/okf-flow
+
+# 安装到本机所有主流 Agent（Claude Code / Codex / Antigravity / WorkBuddy / CodeBuddy / ZCode）
+./install.sh --target all --scope global
+
+# 或只装到指定宿主（例如 antigravity / claude / codex）
+./install.sh --target claude --scope global
+```
+
+安装完成后，你在**任意业务仓库**里都能直接使用 6 个斜杠命令：
+- `/okf-flow` — 查看状态、阶段守卫与总控协议
+- `/flow-start` — 初始化项目 Profile 或启动新开发任务（`G1`）
+- `/flow-next` — 查看当前阶段 Playbook / DoD、跑门禁并推进
+- `/flow-review` — 启动隔离上下文 **P5 独立评审** + AC 需求完整度核对
+- `/flow-release` — 执行 **P8 多平台发布流水线**（Tag / CI / PR or MR）+ OKF 蒸馏
+- `/flow-debug` — 启动只读排查线（`O1 取证 → O2 结论`），需要改代码时 `promote` 升级为 `dev`
+
+---
+
+## 三、场景 1：个人项目快速开发（`mode = personal`）
+
+特点：**节奏快、不搞形式主义**——必选 `G1 → G3 → G4 → P5 → P8`，自动跳过 `G2` 方案书、`P6` 测库、`P7` 测服与 `P11` 线上观察（遇到大改动随时可以不跳过）。
+
+```bash
+FLOW="python3 /path/to/okf-flow/skills/okf-flow/scripts/okf_flow.py"
+
+# 1. 初始化个人项目配置（纯本地用 --provider local；托管在 GitHub 用 --provider github）
+$FLOW init-profile --mode personal --provider github --stack backend --lang python
+echo ".okf-flow/" >> .gitignore
+
+# 2. 启动一个新需求（自动生成 .okf-flow/runs/YYYY-MM-DD-add-retry/g1-scope.md）
+$FLOW start add-retry --title "给外部请求增加指数退避重试"
+
+# 3. 查看 G1 要做什么（填写 g1-scope.md，列出 AC-01、AC-02 验收标准）
+$FLOW next
+$FLOW check
+
+# 4. 确认需求范围后，跳过可选 G2 直接进 G3 编码
+$FLOW advance --approved --auto-skip-optional
+
+# 5. G3 写完代码并补全 g3-walkthrough.md -> 推进到 G4 单测验收
+$FLOW advance
+
+# 6. G4 自动执行语言预设里的 lint + format_check + test（Python 自动跑 ruff + pytest）
+$FLOW check --run-cmd
+$FLOW advance
+
+# 7. P5 独立上下文评审（推荐让 AI 用 /flow-review 起新 Subagent 审），逐条核对 AC-01/AC-02
+$FLOW verify-spec --stage P5
+# 全部 PASS 后，跳过可选 P6/P7 直接进 P8 发布（有缺陷则 advance --to G3 返工）
+$FLOW advance --auto-skip-optional
+
+# 8. P8 发布（先 dry-run 看计划，确认后 --execute）
+$FLOW release plan
+$FLOW release tag --execute
+$FLOW release watch --execute
+$FLOW release pr --execute
+
+# 9. 归档完成
+$FLOW advance --approved
+```
+
+> **对话里更简单**：直接和 Agent 说 `/flow-start add-retry`，之后每步说“继续 `/flow-next`”，Agent 会自动调 CLI、写产物、卡门禁，只在 `G1` 和 `P8` 停下来等你点头确认。
+
+---
+
+## 四、场景 2：公司内部项目严控开发（`mode = enterprise`）
+
+特点：**G1–P8 全阶段必选（不可跳过）+ 账本完全放仓库外零污染公司 Git + 适配 GitLab / Jenkins / 测库 / 测服**。
+
+```bash
+# 0. 把账本放到公司仓库外面（彻底避免误提交公司仓库！）
+export OKF_FLOW_ROOT="$HOME/.okf-flow/workspaces/corp-order-service"
+FLOW="python3 /path/to/okf-flow/skills/okf-flow/scripts/okf_flow.py"
+
+# 1. 初始化公司项目 Profile（支持多语言：可重复传 --lang python --lang java --lang go --lang typescript）
+$FLOW init-profile \
+  --mode enterprise \
+  --provider gitlab \
+  --stack backend \
+  --lang python \
+  --base-branch release \
+  --okf-brain docs/brain
+
+# 2. 按需编辑 $OKF_FLOW_ROOT/profile.toml，填上公司自己的钩子命令：
+#    - [hooks.review].command      基于 release..HEAD 的内部代码审查工具
+#    - [hooks.test_data].command   测库只读查询命令/MCP
+#    - [hooks.verify].command      测服接口验收脚本 & log_command 查日志命令
+#    - [release]                   若用 Jenkins 或内部发布系统，改 provider="jenkins"/"custom"
+
+# 3. 完整走完严控链路：
+#    G1(需求+AC) --人工确认--> G2(方案+契约) --人工确认--> G3(编码) -> G4(单测)
+#    -> P5(基于 release 独立评审 + AC 全覆盖) -> P6(只读查测库造脱敏方案)
+#    -> P7(测服接口+查日志验证) -> P8(打 Tag + 追踪 GitLab/Jenkins CI + 提 MR) --人工确认--> DONE / P11
+$FLOW start order-timeout --title "优化订单超时释放库存"
+```
+
+**公司场景必用安全守卫**：
+```bash
+# 查测试库前必须校验 SQL 只读性（拦截 INSERT/UPDATE/DELETE/DROP/多语句）
+$FLOW guard db_query --sql "SELECT id, status FROM orders WHERE id = 1001 LIMIT 5"
+
+# 校验分支名与 Conventional Commits 提交规范
+$FLOW guard branch
+$FLOW guard commit --msg "fix(order): release stock on timeout"
+```
+
+---
+
+## 五、场景 3：线上 / 测服问题只读排查（`/flow-debug`）
+
+遇到线上报错时，**最怕 AI 还没搞清根因就顺手乱改代码**。用只读排查线彻底锁死写权限：
+
+```bash
+# 1. 启动只读排查任务（进入 O1，guard edit_code 强制禁止改代码）
+$FLOW start pay-502 --track debug --title "排查支付回调 502 异常"
+
+# 2. O1 只收集日志、Trace、只读 SQL 证据 -> 推进到 O2 输出根因与核对 SQL
+$FLOW advance
+
+# 3. 决策分叉：
+#    - 如果只是配置/脏数据问题，无需改代码 -> 结单并蒸馏进 OKF gotchas/
+$FLOW advance
+$FLOW distill --write-journal
+#    - 如果确认需要改代码修复 -> 一键升级为开发任务（自动进入 dev/G1 并双链 [[o1-evidence]] & [[o2-conclusion]]）
+$FLOW promote
+```
+
+---
+
+## 六、场景 4：开启本地硬拦截 Hook（防 AI 绕过检查）
+
+不想靠 Prompt 嘴上叮嘱 AI“别在 G1 改代码 / 别用 `--no-verify` / 记得符合提交规范”？一键装上硬拦截：
+
+```bash
+# 同时写入 Claude Code 宿主 Hook (.claude/settings.local.json) 与 Git commit-msg Hook
+$FLOW init-hooks --write --install-git-hooks
+```
+
+开启后自动生效：
+- 非 `G3/G4` 阶段试图 `Edit/Write` 业务源码 → 直接返回退出码 `2` 拦截（仍放行写 `.okf-flow/` 阶段文档）；
+- 执行 `git commit --no-verify`、不符合 Conventional Commits 的 `git commit -m`、强推 `main/release`、或非 `P8` 打 Tag/提 PR → 直接拦截；
+- 在 `G4/P5/P7/P8` 阶段门禁或 `AC-xx` 未通过就试图结束对话（`Stop`） → 直接拦住要求补齐。
+
+---
+
+## 七、与 `okf-skill` 联动闭环速查
+
+```bash
+# 第 1 步（只需一次，使用 okf-skill）：为项目建长期知识大脑
+/okf-init docs/brain --preset project
+
+# 第 2 步：在 okf-flow 的 profile.toml 关联该目录
+# okf_brain = "docs/brain"
+
+# 第 3 步：每次 P8 发布或 O2 排查完成后，一键将本轮摘要写入项目大脑日志
+$FLOW distill --write-journal
+
+# 第 4 步（可选）：运行 /okf-update 把高价值踩坑升格为正式 gotchas/*.md 并绑定 code_refs
+# 下次修改同一模块代码时，G1/P5 会自动召回这些历史经验！
+```

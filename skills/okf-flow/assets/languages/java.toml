@@ -7,6 +7,7 @@ ecosystem = "maven / gradle / spring"
 [commands]
 compile = "mvn -q test-compile"
 lint = "mvn -q checkstyle:check"
+format_check = "mvn -q spotless:check"
 test = "mvn -q test"
 
 [review]

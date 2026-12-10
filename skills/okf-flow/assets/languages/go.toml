@@ -7,6 +7,7 @@ ecosystem = "go modules / golangci-lint"
 [commands]
 compile = "go build ./..."
 lint = "golangci-lint run"
+format_check = "test -z \"$(gofmt -l .)\""
 test = "go test -race ./..."
 
 [review]

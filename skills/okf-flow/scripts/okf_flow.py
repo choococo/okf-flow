@@ -355,7 +355,9 @@ DANGEROUS_BASH_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ),
     (
         "git_force_protected",
-        re.compile(r"\bgit\s+push\b[^\n]*(?:--force|-f|--force-with-lease)[^\n]*\b(?:main|master|release|prod)\b"),
+        re.compile(
+            r"\bgit\s+push\b[^\n]*(?:--force|-f|--force-with-lease)[^\n]*\b(?:main|master|release|prod)\b"
+        ),
         "Blocked: force-pushing to protected branch (main/master/release/prod) is forbidden.",
     ),
     (
@@ -371,7 +373,7 @@ def today_str() -> str:
 
 
 def now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def slugify(text: str) -> str:
@@ -521,7 +523,11 @@ def _format_yaml_value(val: Any) -> str:
         formatted = ", ".join(_format_yaml_value(x) for x in val)
         return f"[{formatted}]"
     s = str(val)
-    if s == "" or any(ch in s for ch in (":", "#", "[", "]", "{", "}", ",", '"', "'")) or s in ("true", "false"):
+    if (
+        s == ""
+        or any(ch in s for ch in (":", "#", "[", "]", "{", "}", ",", '"', "'"))
+        or s in ("true", "false")
+    ):
         escaped = s.replace("\\", "\\\\").replace('"', '\\"')
         return f'"{escaped}"'
     return s
@@ -594,17 +600,96 @@ def validate_readonly_sql(sql: str) -> tuple[bool, str]:
     return True, "Read-only SQL check passed."
 
 
-def validate_bash_command(command: str, stage: str | None = None) -> tuple[bool, str, str]:
+DEFAULT_COMMIT_TYPES = (
+    "feat",
+    "fix",
+    "docs",
+    "refactor",
+    "test",
+    "chore",
+    "perf",
+    "ci",
+    "build",
+    "style",
+    "revert",
+)
+PROTECTED_BRANCHES = ("main", "master", "release", "prod", "production")
+
+
+def validate_commit_message(
+    message: str,
+    *,
+    style: str = "conventional",
+    max_length: int = 72,
+    allowed_types: tuple[str, ...] | list[str] = DEFAULT_COMMIT_TYPES,
+) -> tuple[bool, str]:
+    subject = next(
+        (ln.strip() for ln in message.splitlines() if ln.strip() and not ln.strip().startswith("#")), ""
+    )
+    if not subject:
+        return False, "Empty commit message."
+    if style == "none":
+        return True, "Commit style enforcement disabled."
+    if subject.startswith(("Merge ", "Revert ")):
+        return True, "Merge/Revert commit allowed."
+    if len(subject) > max_length:
+        return False, f"Commit subject exceeds {max_length} chars ({len(subject)} chars): `{subject[:40]}...`"
+    types_pattern = "|".join(re.escape(t) for t in allowed_types)
+    pattern = re.compile(rf"^(?:{types_pattern})(?:\([a-zA-Z0-9._/-]+\))?!?: .+")
+    if not pattern.match(subject):
+        return (
+            False,
+            f"Commit subject must follow Conventional Commits `<type>(<scope>): <summary>` (allowed types: {', '.join(allowed_types)}).",
+        )
+    return True, "Conventional Commit check passed."
+
+
+def validate_branch_name(branch: str, branch_pattern: str = "") -> tuple[bool, str]:
+    name = branch.strip()
+    if not name:
+        return False, "Empty branch name."
+    if name in PROTECTED_BRANCHES:
+        return (
+            False,
+            f"Direct work/commit on protected branch `{name}` is forbidden; create a feature/fix branch.",
+        )
+    if branch_pattern and not re.fullmatch(branch_pattern, name):
+        return False, f"Branch `{name}` does not match required pattern `{branch_pattern}`."
+    return True, "Branch name check passed."
+
+
+def validate_bash_command(
+    command: str,
+    stage: str | None = None,
+    git_cfg: dict[str, Any] | None = None,
+) -> tuple[bool, str, str]:
     for rule, pattern, msg in DANGEROUS_BASH_PATTERNS:
         if pattern.search(command):
             return False, rule, msg
-    if stage and stage != "P8":
-        if re.search(r"\b(?:gh\s+pr\s+create|glab\s+mr\s+create|git\s+tag\s+-a)\b", command):
-            return (
-                False,
-                "release_outside_p8",
-                f"Blocked: tag / PR / MR creation is only permitted in stage P8 (current: {stage}).",
+    if (
+        stage
+        and stage != "P8"
+        and re.search(r"\b(?:gh\s+pr\s+create|glab\s+mr\s+create|git\s+tag\s+-a)\b", command)
+    ):
+        return (
+            False,
+            "release_outside_p8",
+            f"Blocked: tag / PR / MR creation is only permitted in stage P8 (current: {stage}).",
+        )
+    cfg = git_cfg or {}
+    commit_style = str(cfg.get("commit_style") or "conventional")
+    if commit_style != "none" and re.search(r"\bgit\s+commit\b", command):
+        m = re.search(r"""(?:\s|^)-m\s+(?:"([^"]+)"|'([^']+)')""", command)
+        if m:
+            msg = m.group(1) if m.group(1) is not None else m.group(2)
+            ok, reason = validate_commit_message(
+                msg,
+                style=commit_style,
+                max_length=int(cfg.get("max_subject_length") or 72),
+                allowed_types=cfg.get("allowed_types") or DEFAULT_COMMIT_TYPES,
             )
+            if not ok:
+                return False, "commit_style", f"Blocked: {reason}"
     return True, "ok", "Command passed guard checks."
 
 
@@ -677,7 +762,9 @@ def evaluate_ac_traceability(run_dir: Path, target_stage: str | None = None) -> 
             if p5_st == "UNMAPPED":
                 errors.append(f"Requirement `{ac}` is missing from p5-review.md AC traceability matrix.")
             elif p5_st == "GAP":
-                errors.append(f"Requirement `{ac}` is marked GAP in p5-review.md; rework in G3 before advancing.")
+                errors.append(
+                    f"Requirement `{ac}` is marked GAP in p5-review.md; rework in G3 before advancing."
+                )
         if check_p7:
             if p7_st == "UNMAPPED":
                 errors.append(f"Requirement `{ac}` is missing verification evidence in p7-verify.md.")
@@ -802,7 +889,11 @@ def load_profile(flow_root: Path) -> dict[str, Any]:
         mode = "custom"
     defaults = WORKFLOW_MODES[mode]
     required = [s.upper() for s in (wf_raw.get("required_stages") or defaults["required_stages"])]
-    optional = [s.upper() for s in (wf_raw.get("optional_stages") or defaults["optional_stages"]) if s.upper() not in required]
+    optional = [
+        s.upper()
+        for s in (wf_raw.get("optional_stages") or defaults["optional_stages"])
+        if s.upper() not in required
+    ]
     approvals = [s.upper() for s in (wf_raw.get("approval_stages") or defaults["approval_stages"])]
     require_ac = bool(wf_raw.get("require_ac_traceability", defaults["require_ac_traceability"]))
 
@@ -929,9 +1020,7 @@ def update_root_index(flow_root: Path) -> None:
         for r in closed[-20:]:
             rid = r.get("run_id", Path(r["_dir"]).name)
             rstate = r.get("run_status") or r.get("status")
-            lines.append(
-                f"- [[runs/{rid}/run|{rid}]] — `{rstate}` ({r.get('stage')}) · {r.get('title', '')}"
-            )
+            lines.append(f"- [[runs/{rid}/run|{rid}]] — `{rstate}` ({r.get('stage')}) · {r.get('title', '')}")
     else:
         lines.append("- （暂无历史任务）")
 
@@ -1043,7 +1132,9 @@ def evaluate_stage_gate(
             errors.append(f"{art_name}: contains unfilled `<!-- TODO -->` placeholder(s).")
         stripped = re.sub(r"#+\s+.*|>\s+.*", "", body).strip()
         if len(stripped) < 30:
-            errors.append(f"{art_name}: body content is too short (< 30 chars); record real evidence before advancing.")
+            errors.append(
+                f"{art_name}: body content is too short (< 30 chars); record real evidence before advancing."
+            )
         for f in scan_security(raw):
             errors.append(f"{art_name}:{f['line']} security check failed [{f['rule']}]: {f['snippet']}")
 
@@ -1060,7 +1151,7 @@ def evaluate_stage_gate(
         resolved_langs = profile.get("_resolved_languages", {})
         for lang, preset in resolved_langs.items():
             cmds = preset.get("commands", {})
-            for key in ("lint", "test"):
+            for key in ("lint", "format_check", "test"):
                 cmd_str = cmds.get(key)
                 if not cmd_str:
                     continue
@@ -1105,7 +1196,10 @@ def cmd_init_profile(args: argparse.Namespace) -> int:
     profile_path = flow_root / "profile.toml"
     if profile_path.exists() and not args.force:
         return emit(
-            {"ok": False, "error": f"profile.toml already exists at {profile_path} (use --force to overwrite)."},
+            {
+                "ok": False,
+                "error": f"profile.toml already exists at {profile_path} (use --force to overwrite).",
+            },
             args.json,
             code=1,
         )
@@ -1143,7 +1237,7 @@ language = "typescript"
 # Tip: keep `.okf-flow/` gitignored, or set `OKF_FLOW_ROOT=~/.okf-flow/workspaces/<repo>` for company repos.
 
 [project]
-name = "{git_info['repo']}"
+name = "{git_info["repo"]}"
 stack = "{stack}"                    # backend | frontend | fullstack
 languages = [{lang_list_toml}]       # Built-in presets: python, java, go, typescript
 base_branch = "{base_branch}"        # Base branch for P5 diff review and P8 PR/MR target
@@ -1156,10 +1250,16 @@ optional_stages = [{opt_toml}]       # Can be skipped via `advance --skip` when 
 approval_stages = [{app_toml}]       # Requires `--approved` human confirmation
 require_ac_traceability = true       # Auto-verify every AC-xx in P5/P7/P8
 
+[git]
+commit_style = "conventional"        # conventional | none
+max_subject_length = 72
+allowed_types = ["feat", "fix", "docs", "refactor", "test", "chore", "perf", "ci", "build", "style", "revert"]
+branch_pattern = "{"^(feat|fix|chore|docs|refactor|hotfix)/[a-z0-9._-]+$" if mode == "enterprise" else ""}"
+
 [release]
 provider = "{provider}"              # github | gitlab | jenkins | local | custom
 tag_pattern = "{args.tag_pattern}"   # Placeholders: {{date}}, {{slug}}, {{run_id}}
-require_green_ci = {'false' if provider == 'local' else 'true'}
+require_green_ci = {"false" if provider == "local" else "true"}
 draft_pr = false
 # Optional custom / Jenkins command overrides (placeholders: {{tag}}, {{branch}}, {{base}}, {{title}}, {{body_file}}):
 tag_command = ""
@@ -1173,12 +1273,12 @@ reviewer_ignore = ["*.lock", "dist/*", "migrations/*"]
 
 [hooks.test_data]
 # P6 hook slot (optional in personal mode): read-only DB query CLI/MCP or frontend mock scenarios
-mode = "{'readonly_db' if stack != 'frontend' else 'frontend_scenarios'}"
+mode = "{"readonly_db" if stack != "frontend" else "frontend_scenarios"}"
 command = ""
 
 [hooks.verify]
 # P7 hook slot (optional in personal mode): test-env HTTP/pytest + log check or Playwright/DevTools
-mode = "{'api_and_logs' if stack != 'frontend' else 'browser_e2e'}"
+mode = "{"api_and_logs" if stack != "frontend" else "browser_e2e"}"
 command = ""
 log_command = ""
 """
@@ -1354,7 +1454,13 @@ def cmd_next(args: argparse.Namespace) -> int:
     run_state = meta.get("run_status") or meta.get("status")
     if stage == "DONE" or run_state != "active":
         return emit(
-            {"ok": True, "run_id": meta.get("run_id"), "stage": stage, "status": run_state, "message": "Run is already completed."},
+            {
+                "ok": True,
+                "run_id": meta.get("run_id"),
+                "stage": stage,
+                "status": run_state,
+                "message": "Run is already completed.",
+            },
             args.json,
             code=0,
         )
@@ -1462,7 +1568,11 @@ def cmd_advance(args: argparse.Namespace) -> int:
     current = str(meta.get("stage", ""))
     run_state = meta.get("run_status") or meta.get("status")
     if current == "DONE" or run_state != "active":
-        return emit({"ok": False, "error": f"Run {meta.get('run_id')} is not active (stage={current})."}, args.json, code=1)
+        return emit(
+            {"ok": False, "error": f"Run {meta.get('run_id')} is not active (stage={current})."},
+            args.json,
+            code=1,
+        )
 
     spec = STAGE_META[current]
     skipped_now: list[str] = []
@@ -1479,7 +1589,9 @@ def cmd_advance(args: argparse.Namespace) -> int:
                 args.json,
                 code=1,
             )
-        target = (args.to or next_non_skipped_stage(current, profile, auto_skip_optional=args.auto_skip_optional)).upper()
+        target = (
+            args.to or next_non_skipped_stage(current, profile, auto_skip_optional=args.auto_skip_optional)
+        ).upper()
         skipped_now.append(current)
     else:
         if args.to:
@@ -1497,13 +1609,18 @@ def cmd_advance(args: argparse.Namespace) -> int:
 
     # Validate target stage
     valid_targets = set(spec["allowed_next"])
-    if target != "DONE" and target not in valid_targets:
-        # Allow jumping over contiguous optional stages in dev track
-        if spec["track"] == "dev" and target in DEV_STAGES and DEV_STAGES.index(target) > DEV_STAGES.index(current):
-            inter = DEV_STAGES[DEV_STAGES.index(current) + 1 : DEV_STAGES.index(target)]
-            if all(is_stage_optional(s, profile) for s in inter):
-                skipped_now.extend(s for s in inter if s not in skipped_now)
-                valid_targets.add(target)
+    # Allow jumping over contiguous optional stages in dev track
+    if (
+        target != "DONE"
+        and target not in valid_targets
+        and spec["track"] == "dev"
+        and target in DEV_STAGES
+        and DEV_STAGES.index(target) > DEV_STAGES.index(current)
+    ):
+        inter = DEV_STAGES[DEV_STAGES.index(current) + 1 : DEV_STAGES.index(target)]
+        if all(is_stage_optional(s, profile) for s in inter):
+            skipped_now.extend(s for s in inter if s not in skipped_now)
+            valid_targets.add(target)
 
     if target not in valid_targets:
         return emit(
@@ -1578,7 +1695,9 @@ def cmd_promote(args: argparse.Namespace) -> int:
         return emit({"ok": False, "error": str(exc)}, args.json, code=2)
 
     if meta.get("track") != "debug":
-        return emit({"ok": False, "error": "Only `debug` runs (O1/O2) can be promoted to `dev`."}, args.json, code=1)
+        return emit(
+            {"ok": False, "error": "Only `debug` runs (O1/O2) can be promoted to `dev`."}, args.json, code=1
+        )
 
     run_id = str(meta.get("run_id", run_dir.name))
     extra_links = []
@@ -1620,10 +1739,16 @@ def cmd_guard(args: argparse.Namespace) -> int:
     action = args.action
     if action == "db_query":
         if not args.sql:
-            return emit({"ok": False, "allowed": False, "error": "--sql is required for db_query guard."}, args.json, code=2)
+            return emit(
+                {"ok": False, "allowed": False, "error": "--sql is required for db_query guard."},
+                args.json,
+                code=2,
+            )
         sql_ok, reason = validate_readonly_sql(args.sql)
         if not sql_ok:
-            return emit({"ok": False, "allowed": False, "action": action, "reason": reason}, args.json, code=1)
+            return emit(
+                {"ok": False, "allowed": False, "action": action, "reason": reason}, args.json, code=1
+            )
         try:
             _, meta, _ = resolve_run(flow_root, args.run)
             stage = str(meta.get("stage", ""))
@@ -1643,17 +1768,57 @@ def cmd_guard(args: argparse.Namespace) -> int:
             pass
         return emit({"ok": True, "allowed": True, "action": action, "reason": reason}, args.json, code=0)
 
+    if action == "commit":
+        msg = args.msg
+        if not msg and args.msg_file:
+            msg = Path(args.msg_file).read_text(encoding="utf-8")
+        if not msg:
+            return emit(
+                {"ok": False, "allowed": False, "error": "--msg or --msg-file is required for commit guard."},
+                args.json,
+                code=2,
+            )
+        git_cfg = load_profile(flow_root).get("git", {})
+        ok, reason = validate_commit_message(
+            msg,
+            style=str(git_cfg.get("commit_style") or "conventional"),
+            max_length=int(git_cfg.get("max_subject_length") or 72),
+            allowed_types=git_cfg.get("allowed_types") or DEFAULT_COMMIT_TYPES,
+        )
+        return emit(
+            {"ok": ok, "allowed": ok, "action": action, "reason": reason}, args.json, code=0 if ok else 1
+        )
+
+    if action == "branch":
+        branch_name = args.branch or detect_git_info(Path.cwd()).get("branch", "")
+        git_cfg = load_profile(flow_root).get("git", {})
+        ok, reason = validate_branch_name(branch_name, str(git_cfg.get("branch_pattern") or ""))
+        return emit(
+            {"ok": ok, "allowed": ok, "action": action, "branch": branch_name, "reason": reason},
+            args.json,
+            code=0 if ok else 1,
+        )
+
     if action == "bash":
         if not args.cmd:
-            return emit({"ok": False, "allowed": False, "error": "--cmd is required for bash guard."}, args.json, code=2)
+            return emit(
+                {"ok": False, "allowed": False, "error": "--cmd is required for bash guard."},
+                args.json,
+                code=2,
+            )
         stage_now: str | None = None
         try:
             _, meta, _ = resolve_run(flow_root, args.run)
             stage_now = str(meta.get("stage", ""))
         except LookupError:
             pass
-        ok, rule, reason = validate_bash_command(args.cmd, stage=stage_now)
-        return emit({"ok": ok, "allowed": ok, "action": action, "rule": rule, "stage": stage_now, "reason": reason}, args.json, code=0 if ok else 1)
+        git_cfg = load_profile(flow_root).get("git", {})
+        ok, rule, reason = validate_bash_command(args.cmd, stage=stage_now, git_cfg=git_cfg)
+        return emit(
+            {"ok": ok, "allowed": ok, "action": action, "rule": rule, "stage": stage_now, "reason": reason},
+            args.json,
+            code=0 if ok else 1,
+        )
 
     try:
         _, meta, _ = resolve_run(flow_root, args.run)
@@ -1662,22 +1827,40 @@ def cmd_guard(args: argparse.Namespace) -> int:
 
     stage = str(meta.get("stage", ""))
     if stage not in STAGE_META:
-        return emit({"ok": False, "allowed": False, "stage": stage, "reason": "Run is not in an active stage."}, args.json, code=1)
+        return emit(
+            {"ok": False, "allowed": False, "stage": stage, "reason": "Run is not in an active stage."},
+            args.json,
+            code=1,
+        )
 
     spec = STAGE_META[stage]
     if action == "edit_code":
         allowed = bool(spec["allow_edit_code"])
-        reason = "Code edits allowed in G3/G4." if allowed else f"Code edits are FORBIDDEN in stage {stage} ({spec['name']})."
+        reason = (
+            "Code edits allowed in G3/G4."
+            if allowed
+            else f"Code edits are FORBIDDEN in stage {stage} ({spec['name']})."
+        )
     elif action in ("tag_release", "create_pr"):
         allowed = bool(spec["allow_release"])
-        reason = "Release actions allowed in P8." if allowed else f"Action `{action}` is FORBIDDEN outside P8 (current: {stage})."
+        reason = (
+            "Release actions allowed in P8."
+            if allowed
+            else f"Action `{action}` is FORBIDDEN outside P8 (current: {stage})."
+        )
     elif action == "db_write":
         allowed = False
         reason = "Direct DB writes are always FORBIDDEN via okf-flow agent hooks."
     else:
-        return emit({"ok": False, "allowed": False, "error": f"Unknown guard action: {action}"}, args.json, code=2)
+        return emit(
+            {"ok": False, "allowed": False, "error": f"Unknown guard action: {action}"}, args.json, code=2
+        )
 
-    return emit({"ok": allowed, "allowed": allowed, "action": action, "stage": stage, "reason": reason}, args.json, code=0 if allowed else 1)
+    return emit(
+        {"ok": allowed, "allowed": allowed, "action": action, "stage": stage, "reason": reason},
+        args.json,
+        code=0 if allowed else 1,
+    )
 
 
 def cmd_hook_eval(args: argparse.Namespace) -> int:
@@ -1686,7 +1869,9 @@ def cmd_hook_eval(args: argparse.Namespace) -> int:
     Returns exit code 2 on block (Claude Code standard hook rejection) with reason on stderr.
     """
     flow_root = resolve_flow_root(args.root)
-    raw_stdin = args.payload if args.payload is not None else (sys.stdin.read() if not sys.stdin.isatty() else "{}")
+    raw_stdin = (
+        args.payload if args.payload is not None else (sys.stdin.read() if not sys.stdin.isatty() else "{}")
+    )
     try:
         payload = json.loads(raw_stdin or "{}")
     except json.JSONDecodeError:
@@ -1716,7 +1901,8 @@ def cmd_hook_eval(args: argparse.Namespace) -> int:
                 return 2
         if tool_name == "Bash":
             command = str(tool_input.get("command") or "")
-            ok, _, reason = validate_bash_command(command, stage=stage)
+            git_cfg = load_profile(flow_root).get("git", {})
+            ok, _, reason = validate_bash_command(command, stage=stage, git_cfg=git_cfg)
             if not ok:
                 print(f"[okf-flow hook] {reason}", file=sys.stderr)
                 return 2
@@ -1768,6 +1954,7 @@ def cmd_init_hooks(args: argparse.Namespace) -> int:
         }
     }
     written_path = ""
+    git_hook_path = ""
     if args.write:
         target = repo_dir / ".claude" / "settings.local.json"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1781,7 +1968,20 @@ def cmd_init_hooks(args: argparse.Namespace) -> int:
         target.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         written_path = str(target)
 
-    return emit({"ok": True, "written_path": written_path, "config": snippet}, True if args.json else False, code=0)
+    if args.install_git_hooks:
+        git_hooks_dir = repo_dir / ".git" / "hooks"
+        if git_hooks_dir.is_dir():
+            hook_file = git_hooks_dir / "commit-msg"
+            hook_script = f'#!/usr/bin/env sh\nexec python3 "{cli_abs}" guard commit --msg-file "$1"\n'
+            hook_file.write_text(hook_script, encoding="utf-8")
+            hook_file.chmod(0o755)
+            git_hook_path = str(hook_file)
+
+    return emit(
+        {"ok": True, "written_path": written_path, "git_commit_msg_hook": git_hook_path, "config": snippet},
+        bool(args.json),
+        code=0,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1851,22 +2051,33 @@ def cmd_release(args: argparse.Namespace) -> int:
     sub = args.subaction
     if args.execute and stage != "P8":
         return emit(
-            {"ok": False, "error": f"`release {sub} --execute` is blocked outside stage P8 (current: {stage})."},
+            {
+                "ok": False,
+                "error": f"`release {sub} --execute` is blocked outside stage P8 (current: {stage}).",
+            },
             args.json,
             code=1,
         )
 
     worktree = Path(meta.get("worktree") or Path.cwd())
     rel_cfg = profile.get("release", {})
-    provider = normalize_provider(args.provider or str(rel_cfg.get("provider") or meta.get("provider") or "github"))
-    base_branch = args.base or str(meta.get("base_branch") or profile.get("project", {}).get("base_branch") or "main")
+    provider = normalize_provider(
+        args.provider or str(rel_cfg.get("provider") or meta.get("provider") or "github")
+    )
+    base_branch = args.base or str(
+        meta.get("base_branch") or profile.get("project", {}).get("base_branch") or "main"
+    )
     run_id = str(meta.get("run_id", run_dir.name))
     slug = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", run_id)
     pattern = str(rel_cfg.get("tag_pattern") or "test/{date}-{slug}")
-    candidate_tag = args.tag or str(meta.get("tag") or "") or pattern.format(
-        date=today_str().replace("-", ""),
-        slug=slug,
-        run_id=run_id,
+    candidate_tag = (
+        args.tag
+        or str(meta.get("tag") or "")
+        or pattern.format(
+            date=today_str().replace("-", ""),
+            slug=slug,
+            run_id=run_id,
+        )
     )
     pr_title = args.title or str(meta.get("title") or run_id)
 
@@ -1875,7 +2086,9 @@ def cmd_release(args: argparse.Namespace) -> int:
 
     if sub == "plan":
         _, status_out, _ = run_subprocess(["git", "status", "--short"], cwd=worktree, timeout=15)
-        _, commits_out, _ = run_subprocess(["git", "log", f"{base_branch}..HEAD", "--oneline", "-n", "20"], cwd=worktree, timeout=15)
+        _, commits_out, _ = run_subprocess(
+            ["git", "log", f"{base_branch}..HEAD", "--oneline", "-n", "20"], cwd=worktree, timeout=15
+        )
         ac_report = evaluate_ac_traceability(run_dir, target_stage="P8")
         if provider == "github":
             watch_hint = f"gh run list --branch {meta.get('branch')} --limit 5 && gh run watch --exit-status"
@@ -1887,12 +2100,13 @@ def cmd_release(args: argparse.Namespace) -> int:
             watch_hint = "(local mode: no remote CI required)"
             pr_hint = f"git checkout {base_branch} && git merge --no-ff {meta.get('branch')}"
         else:
-            watch_hint = str(rel_cfg.get("watch_command") or "(configure [release].watch_command in profile.toml)")
+            watch_hint = str(
+                rel_cfg.get("watch_command") or "(configure [release].watch_command in profile.toml)"
+            )
             pr_hint = str(rel_cfg.get("pr_command") or "(configure [release].pr_command in profile.toml)")
 
-        tag_hint = (
-            f'git tag -a {candidate_tag} -m "release: {pr_title}"'
-            + ("" if provider == "local" else f" && git push origin {candidate_tag}")
+        tag_hint = f'git tag -a {candidate_tag} -m "release: {pr_title}"' + (
+            "" if provider == "local" else f" && git push origin {candidate_tag}"
         )
         return emit(
             {
@@ -1921,21 +2135,49 @@ def cmd_release(args: argparse.Namespace) -> int:
     if sub == "tag":
         custom_tag = str(rel_cfg.get("tag_command") or "")
         if custom_tag:
-            formatted = custom_tag.format(tag=candidate_tag, branch=meta.get("branch", ""), base=base_branch, title=pr_title)
+            formatted = custom_tag.format(
+                tag=candidate_tag, branch=meta.get("branch", ""), base=base_branch, title=pr_title
+            )
             if not args.execute:
-                return emit({"ok": True, "dry_run": True, "provider": provider, "tag": candidate_tag, "commands": [formatted]}, args.json, code=0)
+                return emit(
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "provider": provider,
+                        "tag": candidate_tag,
+                        "commands": [formatted],
+                    },
+                    args.json,
+                    code=0,
+                )
             rc, out, err = run_subprocess(["sh", "-c", formatted], cwd=worktree, timeout=60)
             if rc != 0:
-                return emit({"ok": False, "error": f"custom tag_command failed: {err or out}"}, args.json, code=1)
+                return emit(
+                    {"ok": False, "error": f"custom tag_command failed: {err or out}"}, args.json, code=1
+                )
         else:
             cmd_create = ["git", "tag", "-a", candidate_tag, "-m", f"okf-flow({run_id}): {pr_title}"]
             cmd_push = ["git", "push", "origin", candidate_tag]
             planned = [" ".join(cmd_create)] + ([] if provider == "local" else [" ".join(cmd_push)])
             if not args.execute:
-                return emit({"ok": True, "dry_run": True, "provider": provider, "tag": candidate_tag, "commands": planned}, args.json, code=0)
+                return emit(
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "provider": provider,
+                        "tag": candidate_tag,
+                        "commands": planned,
+                    },
+                    args.json,
+                    code=0,
+                )
             _, dirty, _ = run_subprocess(["git", "status", "--porcelain"], cwd=worktree, timeout=15)
             if dirty and not args.allow_dirty:
-                return emit({"ok": False, "error": "Working tree is dirty; commit/stash or pass --allow-dirty."}, args.json, code=1)
+                return emit(
+                    {"ok": False, "error": "Working tree is dirty; commit/stash or pass --allow-dirty."},
+                    args.json,
+                    code=1,
+                )
             rc1, out1, err1 = run_subprocess(cmd_create, cwd=worktree, timeout=30)
             if rc1 != 0:
                 return emit({"ok": False, "error": f"git tag failed: {err1 or out1}"}, args.json, code=1)
@@ -1943,12 +2185,18 @@ def cmd_release(args: argparse.Namespace) -> int:
             if provider != "local":
                 rc2, out2, err2 = run_subprocess(cmd_push, cwd=worktree, timeout=60)
                 if rc2 != 0:
-                    return emit({"ok": False, "error": f"git push tag failed: {err2 or out2}"}, args.json, code=1)
+                    return emit(
+                        {"ok": False, "error": f"git push tag failed: {err2 or out2}"}, args.json, code=1
+                    )
                 out = out2 or err2
         meta["tag"] = candidate_tag
         append_run_log(run_dir, meta, body, f"Created tag `{candidate_tag}` ({provider}).")
         update_root_index(flow_root)
-        return emit({"ok": True, "dry_run": False, "provider": provider, "tag": candidate_tag, "output": out}, args.json, code=0)
+        return emit(
+            {"ok": True, "dry_run": False, "provider": provider, "tag": candidate_tag, "output": out},
+            args.json,
+            code=0,
+        )
 
     if sub == "watch":
         if provider == "local":
@@ -1956,50 +2204,112 @@ def cmd_release(args: argparse.Namespace) -> int:
                 meta["ci_status"] = "local_ok"
                 append_run_log(run_dir, meta, body, "Recorded local CI verification (`local_ok`).")
                 update_root_index(flow_root)
-            return emit({"ok": True, "dry_run": not args.execute, "provider": "local", "ci_status": "local_ok"}, args.json, code=0)
+            return emit(
+                {"ok": True, "dry_run": not args.execute, "provider": "local", "ci_status": "local_ok"},
+                args.json,
+                code=0,
+            )
 
         custom_watch = str(rel_cfg.get("watch_command") or "")
         if custom_watch or provider in ("jenkins", "custom"):
             if not custom_watch:
                 return emit(
-                    {"ok": False, "error": f"Provider `{provider}` requires `[release].watch_command` in profile.toml."},
+                    {
+                        "ok": False,
+                        "error": f"Provider `{provider}` requires `[release].watch_command` in profile.toml.",
+                    },
                     args.json,
                     code=1,
                 )
-            formatted = custom_watch.format(tag=candidate_tag, branch=meta.get("branch", ""), base=base_branch, title=pr_title)
+            formatted = custom_watch.format(
+                tag=candidate_tag, branch=meta.get("branch", ""), base=base_branch, title=pr_title
+            )
             if not args.execute:
-                return emit({"ok": True, "dry_run": True, "provider": provider, "commands": [formatted]}, args.json, code=0)
+                return emit(
+                    {"ok": True, "dry_run": True, "provider": provider, "commands": [formatted]},
+                    args.json,
+                    code=0,
+                )
             rc, out, err = run_subprocess(["sh", "-c", formatted], cwd=worktree, timeout=600)
             ci_status = "success" if rc == 0 else "failure"
             meta["ci_status"] = ci_status
             append_run_log(run_dir, meta, body, f"Watched `{provider}` CI -> `{ci_status}`.")
             update_root_index(flow_root)
-            return emit({"ok": rc == 0, "dry_run": False, "provider": provider, "ci_status": ci_status, "output": (out or err)[-800:]}, args.json, code=0 if rc == 0 else 1)
+            return emit(
+                {
+                    "ok": rc == 0,
+                    "dry_run": False,
+                    "provider": provider,
+                    "ci_status": ci_status,
+                    "output": (out or err)[-800:],
+                },
+                args.json,
+                code=0 if rc == 0 else 1,
+            )
 
         if provider == "gitlab":
             cmd = ["glab", "ci", "status", "--live"]
             if not args.execute:
-                return emit({"ok": True, "dry_run": True, "provider": "gitlab", "cli_available": cli_available, "commands": [" ".join(cmd)]}, args.json, code=0)
+                return emit(
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "provider": "gitlab",
+                        "cli_available": cli_available,
+                        "commands": [" ".join(cmd)],
+                    },
+                    args.json,
+                    code=0,
+                )
             if not cli_available:
-                return emit({"ok": False, "error": "`glab` CLI is not installed or not on PATH."}, args.json, code=1)
+                return emit(
+                    {"ok": False, "error": "`glab` CLI is not installed or not on PATH."}, args.json, code=1
+                )
             rc, out, err = run_subprocess(cmd, cwd=worktree, timeout=600)
             ci_status = "success" if rc == 0 else "failure"
             meta["ci_status"] = ci_status
             append_run_log(run_dir, meta, body, f"Watched GitLab CI -> `{ci_status}`.")
             update_root_index(flow_root)
-            return emit({"ok": rc == 0, "dry_run": False, "provider": "gitlab", "ci_status": ci_status, "output": (out or err)[-800:]}, args.json, code=0 if rc == 0 else 1)
+            return emit(
+                {
+                    "ok": rc == 0,
+                    "dry_run": False,
+                    "provider": "gitlab",
+                    "ci_status": ci_status,
+                    "output": (out or err)[-800:],
+                },
+                args.json,
+                code=0 if rc == 0 else 1,
+            )
 
         # Default: github
         ref = args.tag or str(meta.get("tag") or meta.get("branch") or "")
-        list_cmd = ["gh", "run", "list", "--limit", "10", "--json", "databaseId,status,conclusion,workflowName,headBranch,url"]
+        list_cmd = [
+            "gh",
+            "run",
+            "list",
+            "--limit",
+            "10",
+            "--json",
+            "databaseId,status,conclusion,workflowName,headBranch,url",
+        ]
         if not args.execute:
             return emit(
-                {"ok": True, "dry_run": True, "provider": "github", "ref": ref, "gh_cli_available": cli_available, "commands": [" ".join(list_cmd), "gh run watch <run-id> --exit-status"]},
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "provider": "github",
+                    "ref": ref,
+                    "gh_cli_available": cli_available,
+                    "commands": [" ".join(list_cmd), "gh run watch <run-id> --exit-status"],
+                },
                 args.json,
                 code=0,
             )
         if not cli_available:
-            return emit({"ok": False, "error": "`gh` CLI is not installed or not on PATH."}, args.json, code=1)
+            return emit(
+                {"ok": False, "error": "`gh` CLI is not installed or not on PATH."}, args.json, code=1
+            )
         rc, out, err = run_subprocess(list_cmd, cwd=worktree, timeout=30)
         if rc != 0:
             return emit({"ok": False, "error": f"gh run list failed: {err or out}"}, args.json, code=1)
@@ -2007,32 +2317,48 @@ def cmd_release(args: argparse.Namespace) -> int:
         matched = [r for r in runs_data if r.get("headBranch") in (ref, meta.get("branch"), meta.get("tag"))]
         chosen = matched[0] if matched else (runs_data[0] if runs_data else None)
         if not chosen:
-            return emit({"ok": False, "error": f"No GitHub Actions runs found for ref `{ref}`."}, args.json, code=1)
+            return emit(
+                {"ok": False, "error": f"No GitHub Actions runs found for ref `{ref}`."}, args.json, code=1
+            )
         ci_id = str(chosen["databaseId"])
-        w_rc, w_out, w_err = run_subprocess(["gh", "run", "watch", ci_id, "--exit-status"], cwd=worktree, timeout=600)
+        w_rc, w_out, w_err = run_subprocess(
+            ["gh", "run", "watch", ci_id, "--exit-status"], cwd=worktree, timeout=600
+        )
         ci_status = "success" if w_rc == 0 else "failure"
         meta["ci_run_id"] = ci_id
         meta["ci_status"] = ci_status
         append_run_log(run_dir, meta, body, f"Watched GitHub Actions run `{ci_id}` -> `{ci_status}`.")
         update_root_index(flow_root)
         return emit(
-            {"ok": w_rc == 0, "dry_run": False, "provider": "github", "ci_run_id": ci_id, "ci_status": ci_status, "url": chosen.get("url", ""), "output": (w_out or w_err)[-800:]},
+            {
+                "ok": w_rc == 0,
+                "dry_run": False,
+                "provider": "github",
+                "ci_run_id": ci_id,
+                "ci_status": ci_status,
+                "url": chosen.get("url", ""),
+                "output": (w_out or w_err)[-800:],
+            },
             args.json,
             code=0 if w_rc == 0 else 1,
         )
 
     if sub == "pr":
         require_ci = bool(rel_cfg.get("require_green_ci", True)) and provider != "local"
-        if require_ci and not args.skip_ci_check and meta.get("ci_status") not in ("success", "local_ok"):
-            if args.execute:
-                return emit(
-                    {
-                        "ok": False,
-                        "error": f"CI status is `{meta.get('ci_status') or 'unknown'}` (requires `success`). Run `release watch --execute` first or pass --skip-ci-check.",
-                    },
-                    args.json,
-                    code=1,
-                )
+        if (
+            require_ci
+            and not args.skip_ci_check
+            and meta.get("ci_status") not in ("success", "local_ok")
+            and args.execute
+        ):
+            return emit(
+                {
+                    "ok": False,
+                    "error": f"CI status is `{meta.get('ci_status') or 'unknown'}` (requires `success`). Run `release watch --execute` first or pass --skip-ci-check.",
+                },
+                args.json,
+                code=1,
+            )
 
         pr_body = _build_pr_body(run_dir, meta, base_branch, provider)
         if provider == "local":
@@ -2043,7 +2369,13 @@ def cmd_release(args: argparse.Namespace) -> int:
                 append_run_log(run_dir, meta, body, f"Wrote local release summary: `{summary_path}`.")
                 update_root_index(flow_root)
             return emit(
-                {"ok": True, "dry_run": not args.execute, "provider": "local", "summary_file": str(summary_path), "body_preview": pr_body},
+                {
+                    "ok": True,
+                    "dry_run": not args.execute,
+                    "provider": "local",
+                    "summary_file": str(summary_path),
+                    "body_preview": pr_body,
+                },
                 args.json,
                 code=0,
             )
@@ -2051,43 +2383,84 @@ def cmd_release(args: argparse.Namespace) -> int:
         custom_pr = str(rel_cfg.get("pr_command") or "")
         if custom_pr or provider in ("jenkins", "custom"):
             if not custom_pr:
-                return emit({"ok": False, "error": f"Provider `{provider}` requires `[release].pr_command` in profile.toml."}, args.json, code=1)
+                return emit(
+                    {
+                        "ok": False,
+                        "error": f"Provider `{provider}` requires `[release].pr_command` in profile.toml.",
+                    },
+                    args.json,
+                    code=1,
+                )
             if not args.execute:
-                return emit({"ok": True, "dry_run": True, "provider": provider, "command": custom_pr, "body_preview": pr_body}, args.json, code=0)
+                return emit(
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "provider": provider,
+                        "command": custom_pr,
+                        "body_preview": pr_body,
+                    },
+                    args.json,
+                    code=0,
+                )
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
                 tf.write(pr_body)
                 tmp_path = Path(tf.name)
             try:
                 formatted = custom_pr.format(
-                    tag=candidate_tag, branch=meta.get("branch", ""), base=base_branch, title=shlex.quote(pr_title), body_file=str(tmp_path)
+                    tag=candidate_tag,
+                    branch=meta.get("branch", ""),
+                    base=base_branch,
+                    title=shlex.quote(pr_title),
+                    body_file=str(tmp_path),
                 )
                 rc, out, err = run_subprocess(["sh", "-c", formatted], cwd=worktree, timeout=60)
             finally:
                 tmp_path.unlink(missing_ok=True)
             if rc != 0:
-                return emit({"ok": False, "error": f"custom pr_command failed: {err or out}"}, args.json, code=1)
+                return emit(
+                    {"ok": False, "error": f"custom pr_command failed: {err or out}"}, args.json, code=1
+                )
             pr_url = out.splitlines()[-1].strip() if out else ""
             meta["pr_url"] = pr_url
             append_run_log(run_dir, meta, body, f"Created PR/MR ({provider}): {pr_url}")
             update_root_index(flow_root)
-            return emit({"ok": True, "dry_run": False, "provider": provider, "pr_url": pr_url}, args.json, code=0)
+            return emit(
+                {"ok": True, "dry_run": False, "provider": provider, "pr_url": pr_url}, args.json, code=0
+            )
 
         if provider == "gitlab":
             mr_cmd = ["glab", "mr", "create", "--target-branch", base_branch, "--title", pr_title]
             if rel_cfg.get("draft_pr"):
                 mr_cmd.append("--draft")
             if not args.execute:
-                return emit({"ok": True, "dry_run": True, "provider": "gitlab", "base_branch": base_branch, "title": pr_title, "command": " ".join(mr_cmd) + " --description <generated>", "body_preview": pr_body}, args.json, code=0)
+                return emit(
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "provider": "gitlab",
+                        "base_branch": base_branch,
+                        "title": pr_title,
+                        "command": " ".join(mr_cmd) + " --description <generated>",
+                        "body_preview": pr_body,
+                    },
+                    args.json,
+                    code=0,
+                )
             if not cli_available:
-                return emit({"ok": False, "error": "`glab` CLI is not installed or not on PATH."}, args.json, code=1)
-            rc, out, err = run_subprocess(mr_cmd + ["--description", pr_body], cwd=worktree, timeout=60)
+                return emit(
+                    {"ok": False, "error": "`glab` CLI is not installed or not on PATH."}, args.json, code=1
+                )
+            rc, out, err = run_subprocess([*mr_cmd, "--description", pr_body], cwd=worktree, timeout=60)
             if rc != 0:
                 return emit({"ok": False, "error": f"glab mr create failed: {err or out}"}, args.json, code=1)
             pr_url = out.splitlines()[-1].strip() if out else ""
             meta["pr_url"] = pr_url
             append_run_log(run_dir, meta, body, f"Created GitLab Merge Request: {pr_url}")
             update_root_index(flow_root)
-            return emit({"ok": True, "dry_run": False, "provider": "gitlab", "pr_url": pr_url}, args.json, code=0)
+            return emit(
+                {"ok": True, "dry_run": False, "provider": "gitlab", "pr_url": pr_url}, args.json, code=0
+            )
 
         # Default: github
         pr_cmd = ["gh", "pr", "create", "--base", base_branch, "--title", pr_title]
@@ -2095,17 +2468,28 @@ def cmd_release(args: argparse.Namespace) -> int:
             pr_cmd.append("--draft")
         if not args.execute:
             return emit(
-                {"ok": True, "dry_run": True, "provider": "github", "base_branch": base_branch, "title": pr_title, "ci_status": meta.get("ci_status"), "command": " ".join(pr_cmd) + " --body-file <generated>", "body_preview": pr_body},
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "provider": "github",
+                    "base_branch": base_branch,
+                    "title": pr_title,
+                    "ci_status": meta.get("ci_status"),
+                    "command": " ".join(pr_cmd) + " --body-file <generated>",
+                    "body_preview": pr_body,
+                },
                 args.json,
                 code=0,
             )
         if not cli_available:
-            return emit({"ok": False, "error": "`gh` CLI is not installed or not on PATH."}, args.json, code=1)
+            return emit(
+                {"ok": False, "error": "`gh` CLI is not installed or not on PATH."}, args.json, code=1
+            )
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
             tf.write(pr_body)
             tmp_path = Path(tf.name)
         try:
-            rc, out, err = run_subprocess(pr_cmd + ["--body-file", str(tmp_path)], cwd=worktree, timeout=60)
+            rc, out, err = run_subprocess([*pr_cmd, "--body-file", str(tmp_path)], cwd=worktree, timeout=60)
         finally:
             tmp_path.unlink(missing_ok=True)
         if rc != 0:
@@ -2194,9 +2578,17 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "okf_version": "0.3",
         "exit_codes": {"0": "ok", "1": "gate_blocked_or_guard_denied", "2": "usage_or_hook_block"},
         "tracks": {"dev": list(DEV_STAGES), "debug": list(DEBUG_STAGES)},
-        "workflow_modes": {k: {fk: v[fk] for fk in ("required_stages", "optional_stages", "approval_stages", "default_provider")} for k, v in WORKFLOW_MODES.items()},
+        "workflow_modes": {
+            k: {
+                fk: v[fk]
+                for fk in ("required_stages", "optional_stages", "approval_stages", "default_provider")
+            }
+            for k, v in WORKFLOW_MODES.items()
+        },
         "release_providers": list(RELEASE_PROVIDERS),
-        "builtin_languages": sorted(p.stem for p in LANGUAGES_DIR.glob("*.toml")) if LANGUAGES_DIR.exists() else [],
+        "builtin_languages": sorted(p.stem for p in LANGUAGES_DIR.glob("*.toml"))
+        if LANGUAGES_DIR.exists()
+        else [],
         "commands": [
             "init-profile",
             "init-hooks",
@@ -2215,7 +2607,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "schema",
         ],
     }
-    return emit(schema, True if args.json else False, code=0)
+    return emit(schema, bool(args.json), code=0)
 
 
 def emit(data: dict[str, Any], as_json: bool, code: int = 0) -> int:
@@ -2244,20 +2636,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init-profile", help="Create L2 profile.toml (personal / enterprise / custom)")
     add_common(p_init)
-    p_init.add_argument("--mode", choices=list(WORKFLOW_MODES.keys()), default="enterprise", help="Workflow strictness preset")
-    p_init.add_argument("--provider", choices=list(RELEASE_PROVIDERS), help="Release/CI provider (default follows mode)")
+    p_init.add_argument(
+        "--mode", choices=list(WORKFLOW_MODES.keys()), default="enterprise", help="Workflow strictness preset"
+    )
+    p_init.add_argument(
+        "--provider", choices=list(RELEASE_PROVIDERS), help="Release/CI provider (default follows mode)"
+    )
     p_init.add_argument("--stack", choices=["backend", "frontend", "fullstack"], default="backend")
-    p_init.add_argument("--lang", action="append", help="Language preset (repeatable): python, java, go, typescript")
+    p_init.add_argument(
+        "--lang", action="append", help="Language preset (repeatable): python, java, go, typescript"
+    )
     p_init.add_argument("--base-branch", help="Base branch for P5 diff & P8 PR/MR (default follows mode)")
     p_init.add_argument("--tag-pattern", default="test/{date}-{slug}", help="Release tag template")
-    p_init.add_argument("--okf-brain", default="", help="Optional path to project OKF brain (e.g. docs/brain)")
+    p_init.add_argument(
+        "--okf-brain", default="", help="Optional path to project OKF brain (e.g. docs/brain)"
+    )
     p_init.add_argument("--repo-dir", help="Target git repo directory (default: cwd)")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing profile.toml")
     p_init.set_defaults(func=cmd_init_profile)
 
-    p_hooks = sub.add_parser("init-hooks", help="Generate host PreToolUse/Stop hook config (Claude Code compatible)")
+    p_hooks = sub.add_parser(
+        "init-hooks", help="Generate host PreToolUse/Stop hook config and optional git commit-msg hook"
+    )
     p_hooks.add_argument("--repo-dir", help="Target repo directory (default: cwd)")
-    p_hooks.add_argument("--write", action="store_true", help="Write directly into .claude/settings.local.json")
+    p_hooks.add_argument(
+        "--write", action="store_true", help="Write directly into .claude/settings.local.json"
+    )
+    p_hooks.add_argument(
+        "--install-git-hooks",
+        action="store_true",
+        help="Install .git/hooks/commit-msg Conventional Commits checker",
+    )
     p_hooks.add_argument("--json", action="store_true", help="Emit JSON output")
     p_hooks.set_defaults(func=cmd_init_hooks)
 
@@ -2286,7 +2695,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_check)
     p_check.add_argument("--run", help="Run ID")
     p_check.add_argument("--stage", help="Stage override (default: current stage)")
-    p_check.add_argument("--run-cmd", action="store_true", help="Execute configured language lint/test commands in G4")
+    p_check.add_argument(
+        "--run-cmd", action="store_true", help="Execute configured language lint/test commands in G4"
+    )
     p_check.set_defaults(func=cmd_check)
 
     p_vspec = sub.add_parser("verify-spec", help="Verify AC-xx requirement completeness across G1/G2/P5/P7")
@@ -2300,8 +2711,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_adv.add_argument("--run", help="Run ID")
     p_adv.add_argument("--to", help="Explicit target stage (e.g. G3 for rework, P11 for observe)")
     p_adv.add_argument("--approved", action="store_true", help="Confirm human approval for gated stages")
-    p_adv.add_argument("--skip", action="store_true", help="Skip current stage (allowed ONLY for optional stages)")
-    p_adv.add_argument("--auto-skip-optional", action="store_true", help="Jump over subsequent optional stages automatically")
+    p_adv.add_argument(
+        "--skip", action="store_true", help="Skip current stage (allowed ONLY for optional stages)"
+    )
+    p_adv.add_argument(
+        "--auto-skip-optional", action="store_true", help="Jump over subsequent optional stages automatically"
+    )
     p_adv.add_argument("--run-cmd", action="store_true", help="Run G4 commands before advancing")
     p_adv.add_argument("--note", help="Optional transition note")
     p_adv.set_defaults(func=cmd_advance)
@@ -2311,12 +2726,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_prom.add_argument("--run", help="Run ID")
     p_prom.set_defaults(func=cmd_promote)
 
-    p_guard = sub.add_parser("guard", help="Check whether a sensitive action, bash cmd, or SQL is permitted")
+    p_guard = sub.add_parser(
+        "guard", help="Check whether an action, commit msg, branch, bash cmd, or SQL is permitted"
+    )
     add_common(p_guard)
-    p_guard.add_argument("action", choices=["edit_code", "tag_release", "create_pr", "db_query", "db_write", "bash"])
+    p_guard.add_argument(
+        "action",
+        choices=["edit_code", "tag_release", "create_pr", "db_query", "db_write", "bash", "commit", "branch"],
+    )
     p_guard.add_argument("--run", help="Run ID")
     p_guard.add_argument("--sql", help="SQL query string (required for db_query)")
     p_guard.add_argument("--cmd", help="Shell command string (required for bash)")
+    p_guard.add_argument("--msg", help="Commit message string (for commit)")
+    p_guard.add_argument("--msg-file", help="Path to commit message file (for git commit-msg hook)")
+    p_guard.add_argument("--branch", help="Branch name override (for branch)")
     p_guard.set_defaults(func=cmd_guard)
 
     p_heval = sub.add_parser("hook-eval", help="Evaluate stdin JSON payload from host PreToolUse/Stop hooks")
@@ -2334,19 +2757,33 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--tag", help="Override candidate git tag")
         p.add_argument("--base", help="Override PR/MR base branch")
         p.add_argument("--title", help="Override PR/MR title")
-        p.add_argument("--execute", action="store_true", help="Execute mutating git/CI/PR commands (requires stage P8)")
+        p.add_argument(
+            "--execute", action="store_true", help="Execute mutating git/CI/PR commands (requires stage P8)"
+        )
         p.add_argument("--allow-dirty", action="store_true", help="Allow tagging with uncommitted changes")
-        p.add_argument("--skip-ci-check", action="store_true", help="Allow PR/MR creation even if CI is not green")
+        p.add_argument(
+            "--skip-ci-check", action="store_true", help="Allow PR/MR creation even if CI is not green"
+        )
         p.set_defaults(func=cmd_release)
 
-    add_release_args(sub.add_parser("release", help="Multi-platform P8 release pipeline (github/gitlab/jenkins/local/custom)"))
-    add_release_args(sub.add_parser("gh-release", help="Alias for `release` (backward-compatible GitHub pipeline)"))
+    add_release_args(
+        sub.add_parser(
+            "release", help="Multi-platform P8 release pipeline (github/gitlab/jenkins/local/custom)"
+        )
+    )
+    add_release_args(
+        sub.add_parser("gh-release", help="Alias for `release` (backward-compatible GitHub pipeline)")
+    )
 
     p_dist = sub.add_parser("distill", help="Export OKF knowledge distillation summary from a run")
     add_common(p_dist)
     p_dist.add_argument("--run", help="Run ID")
     p_dist.add_argument("--okf-brain", help="Target OKF brain root path")
-    p_dist.add_argument("--write-journal", action="store_true", help="Append distilled summary to <okf_brain>/journals/YYYY-MM.md")
+    p_dist.add_argument(
+        "--write-journal",
+        action="store_true",
+        help="Append distilled summary to <okf_brain>/journals/YYYY-MM.md",
+    )
     p_dist.set_defaults(func=cmd_distill)
 
     p_schema = sub.add_parser("schema", help="Print machine-readable CLI contract")

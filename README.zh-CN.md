@@ -1,5 +1,10 @@
 # okf-flow
 
+[![CI](https://github.com/choococo/okf-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/choococo/okf-flow/actions/workflows/ci.yml)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://docs.astral.sh/ruff/)
+
 [English](./README.md) | **中文**
 
 > **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.2.0）** —— 融合个人轻量 / 公司严控双模式（必选与可选阶段裁剪）、AC 需求完整度自动核对、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线（GitHub / GitLab / Jenkins / Local / Custom）与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
@@ -90,8 +95,8 @@ $FLOW init-profile --mode personal --provider github --stack backend --lang pyth
 #    - 公司内部项目（严控模式，G1-P8 全必选，支持 gitlab / jenkins / custom）
 $FLOW init-profile --mode enterprise --provider gitlab --stack backend --lang python --base-branch release
 
-# 2. （可选）一键生成宿主 PreToolUse / Stop Hook 拦截配置（防止 AI 绕过门禁或 --no-verify）
-$FLOW init-hooks --write
+# 2. （可选）一键生成宿主 PreToolUse / Stop Hook 与 Git commit-msg（Conventional Commits）校验钩子
+$FLOW init-hooks --write --install-git-hooks
 
 # 3. 启动任务 & 查看当前阶段 Playbook、必选/可选策略与 DoD
 $FLOW start order-timeout --title "优化订单超时取消逻辑"
@@ -126,16 +131,21 @@ $FLOW promote
 
 ## 文档与测试
 
+- **完整使用手册（个人/公司实战、与 `okf-skill` 联动）**：[docs/user-guide.md](./docs/user-guide.md)
 - 完整架构设计文档：[docs/architecture.md](./docs/architecture.md)
 - 阶段契约说明：[skills/okf-flow/references/stage-contracts.md](./skills/okf-flow/references/stage-contracts.md)
 - Profile 与多语言/钩子协议：[skills/okf-flow/references/profile-schema.md](./skills/okf-flow/references/profile-schema.md)
 - GitHub Actions 流水线指南：[skills/okf-flow/references/github-actions-pipeline.md](./skills/okf-flow/references/github-actions-pipeline.md)
 
-运行全部单元测试：
+运行质量检查（`ruff`）与全部单元测试：
 
 ```bash
+uvx ruff check .
+uvx ruff format --check .
 python3 -m unittest discover -s tests -v
 ```
+
+详见 [CONTRIBUTING.md](./CONTRIBUTING.md)（Conventional Commits 提交规范与本地 `pre-commit` 配置）。
 
 ## 开源协议
 

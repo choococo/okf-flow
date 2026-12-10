@@ -1,5 +1,10 @@
 # okf-flow
 
+[![CI](https://github.com/choococo/okf-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/choococo/okf-flow/actions/workflows/ci.yml)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://docs.astral.sh/ruff/)
+
 **English** | [中文](./README.zh-CN.md)
 
 > **Zero-dependency OKF-Native Agent Coding Workflow & Skills Suite** — Bringing Open Knowledge Format (OKF v0.3) progressive disclosure, layered specs, and deterministic state-machine gates (`G1–P8` + `O1–O2`) to multi-repo, multi-worktree, multi-language software development.
@@ -57,13 +62,17 @@ python3 skills/okf-flow/scripts/okf_flow.py check
 python3 skills/okf-flow/scripts/okf_flow.py advance --approved
 ```
 
-Run tests:
+Run quality checks (`ruff`) and unit tests:
 
 ```bash
+uvx ruff check .
+uvx ruff format --check .
 python3 -m unittest discover -s tests -v
 ```
 
-See [docs/architecture.md](./docs/architecture.md) for the complete architecture design.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for Conventional Commits and `pre-commit` guidelines.
+
+See [docs/user-guide.md](./docs/user-guide.md) for the hands-on user guide and [docs/architecture.md](./docs/architecture.md) for the complete architecture design.
 
 ## License
 
