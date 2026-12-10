@@ -8,6 +8,13 @@ Follows the open [Agent Skills (`agentskills.io`)](https://agentskills.io) stand
 
 ---
 
+## Architecture & Dual-Track Workflow
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.png">
+  <img alt="okf-flow Technical Architecture & Workflow" src="./docs/architecture.png" width="100%">
+</picture>
+
 ## Highlights
 
 - **Dual-track deterministic stage machine**:

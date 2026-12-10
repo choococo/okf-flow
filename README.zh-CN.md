@@ -8,6 +8,13 @@
 
 ---
 
+## 架构与双轨工作流
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.png">
+  <img alt="okf-flow 技术架构与双轨工作流图" src="./docs/architecture.png" width="100%">
+</picture>
+
 ## 核心特性
 
 - **双轨确定性状态机**：
