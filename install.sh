@@ -13,6 +13,7 @@ MODE="symlink"
 PROJECT_DIR="$(pwd)"
 DRY_RUN=0
 UNINSTALL=0
+WITH_OKF_SKILL=0
 
 usage() {
   cat <<'EOF'
@@ -24,6 +25,7 @@ Options:
   --scope <scope>       Installation scope: global (default) or project
   --project-dir <dir>   Project root when --scope project (default: cwd)
   --mode <mode>         Install method: symlink (default) or copy
+  --with-okf-skill      Also install okf-skill if not already present (for full OKF brain loop)
   --uninstall           Remove installed okf-flow / flow-* skills from target(s)
   --print-rule          Print the AGENTS.md / CLAUDE.md auto-collaboration rule snippet and exit
   --dry-run             Print actions without modifying the filesystem
@@ -31,6 +33,7 @@ Options:
 
 Examples:
   ./install.sh --target all --scope global
+  ./install.sh --target all --scope global --with-okf-skill
   ./install.sh --target claude --scope project --project-dir /path/to/repo
   ./install.sh --target antigravity --mode copy
   ./install.sh --target all --uninstall
@@ -39,15 +42,16 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target)      TARGET="${2:-}"; shift 2 ;;
-    --scope)       SCOPE="${2:-}"; shift 2 ;;
-    --project-dir) PROJECT_DIR="${2:-}"; shift 2 ;;
-    --mode)        MODE="${2:-}"; shift 2 ;;
-    --uninstall)   UNINSTALL=1; shift ;;
-    --print-rule)  cat "${SKILLS_SRC}/okf-flow/assets/templates/agents-rule.md.tpl"; exit 0 ;;
-    --dry-run)     DRY_RUN=1; shift ;;
-    -h|--help)     usage; exit 0 ;;
-    *)             echo "Unknown option: $1" >&2; usage; exit 2 ;;
+    --target)         TARGET="${2:-}"; shift 2 ;;
+    --scope)          SCOPE="${2:-}"; shift 2 ;;
+    --project-dir)    PROJECT_DIR="${2:-}"; shift 2 ;;
+    --mode)           MODE="${2:-}"; shift 2 ;;
+    --with-okf-skill) WITH_OKF_SKILL=1; shift ;;
+    --uninstall)      UNINSTALL=1; shift ;;
+    --print-rule)     cat "${SKILLS_SRC}/okf-flow/assets/templates/agents-rule.md.tpl"; exit 0 ;;
+    --dry-run)        DRY_RUN=1; shift ;;
+    -h|--help)        usage; exit 0 ;;
+    *)                echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
 
@@ -139,3 +143,33 @@ for dest_root in "${TARGET_DIRS[@]}"; do
 done
 
 echo "Done. Installed slash commands: $(printf '/%s ' "${SKILL_NAMES[@]}")"
+
+if [[ "$UNINSTALL" -eq 0 ]]; then
+  OKF_SKILL_PRESENT=0
+  for d in "${TARGET_DIRS[@]}"; do
+    if [[ -d "${d}/okf" || -L "${d}/okf" ]]; then
+      OKF_SKILL_PRESENT=1
+      break
+    fi
+  done
+
+  if [[ "$WITH_OKF_SKILL" -eq 1 && "$OKF_SKILL_PRESENT" -eq 0 ]]; then
+    echo "Installing companion okf-skill for full OKF brain loop..."
+    SIBLING_INSTALLER="${SCRIPT_DIR}/../okf-skill/install.sh"
+    EXTRA_ARGS=(--target "$TARGET" --scope "$SCOPE" --mode "$MODE")
+    [[ "$SCOPE" == "project" ]] && EXTRA_ARGS+=(--project-dir "$PROJECT_DIR")
+    [[ "$DRY_RUN" -eq 1 ]] && EXTRA_ARGS+=(--dry-run)
+    if [[ -x "$SIBLING_INSTALLER" ]]; then
+      "$SIBLING_INSTALLER" "${EXTRA_ARGS[@]}"
+    elif [[ "$DRY_RUN" -eq 1 ]]; then
+      echo "[dry-run] git clone --depth 1 https://github.com/choococo/okf-skill.git <tmp> && <tmp>/install.sh ${EXTRA_ARGS[*]}"
+    else
+      TMP_OKF="$(mktemp -d)"
+      trap 'rm -rf "$TMP_OKF"' EXIT
+      git clone --depth 1 https://github.com/choococo/okf-skill.git "${TMP_OKF}/okf-skill"
+      "${TMP_OKF}/okf-skill/install.sh" --target "$TARGET" --scope "$SCOPE" --mode copy $([[ "$SCOPE" == "project" ]] && echo "--project-dir $PROJECT_DIR")
+    fi
+  elif [[ "$OKF_SKILL_PRESENT" -eq 0 ]]; then
+    echo "Tip: okf-skill is optional. Run with --with-okf-skill to also install /okf & /okf-update for the full OKF brain loop."
+  fi
+fi

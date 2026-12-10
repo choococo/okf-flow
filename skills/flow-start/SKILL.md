@@ -17,11 +17,19 @@ metadata:
 
 1. Resolve `<flow-script>` (`../okf-flow/scripts/okf_flow.py` relative to this skill).
 2. Check if `.okf-flow/profile.toml` (or `$OKF_FLOW_ROOT/profile.toml`) exists:
-   - If missing, initialize it according to the repo's stack and languages (supports repeatable `--lang python --lang java --lang go --lang typescript`):
-     ```bash
-     python3 "<flow-script>" init-profile --stack backend --lang python --base-branch release
-     ```
-   - Remind the user to ensure `.okf-flow/` is in `.gitignore` (or use `OKF_FLOW_ROOT` outside the repo).
+   - If missing, ask the user which setup they prefer before initializing:
+     - **Workflow mode**: `personal` (lean, optional G2/P6/P7) vs `enterprise` (full G1–P8 gates)
+     - **Knowledge mode**:
+       1. **Standalone** (default, `.okf-flow/` ledger only — zero extra setup):
+          ```bash
+          python3 "<flow-script>" init-profile --mode personal --stack backend --lang python
+          ```
+       2. **Full OKF Brain Loop** (`--with-brain`, initializes `docs/brain/` and binds `okf_brain`):
+          - If `okf-skill` is not installed yet, ask the user whether to pass `--install-okf-skill` to auto-install `okf-skill` (or stay offline using the built-in OKF v0.3 brain fallback):
+          ```bash
+          python3 "<flow-script>" init-profile --mode enterprise --stack backend --lang python --with-brain [--install-okf-skill]
+          ```
+   - Remind the user to keep `.okf-flow/` in `.gitignore` (or use `OKF_FLOW_ROOT` outside company repos).
 3. Start the new run at `G1`:
    ```bash
    python3 "<flow-script>" start <slug> --title "<Task Title>" --json
@@ -30,5 +38,5 @@ metadata:
    ```bash
    python3 "<flow-script>" next
    ```
-5. **OKF Knowledge Recall**: Locate relevant source files, and if the project has an OKF brain (`okf_brain` in `profile.toml` or `docs/brain/`), run `okf-memory recall --for-path <file>` or `okf_check.py search <brain> --for-path <file>` to pull historical gotchas and rules into `g1-scope.md`.
-6. Complete `g1-scope.md` (no code edits allowed!), present scope and open questions to the user, and wait for user approval before advancing to `G2`.
+5. **OKF Knowledge Recall**: Locate relevant source files, and if `okf_brain` is configured in `profile.toml`, run `okf-memory recall --for-path <file>` or `okf_check.py search <brain> --for-path <file>` to pull historical gotchas and rules into `g1-scope.md`.
+6. Complete `g1-scope.md` (with `AC-01`, `AC-02`... acceptance criteria; no code edits allowed!), present scope and open questions to the user, and wait for user approval before advancing to `G2` (or `G3` in `personal` mode).

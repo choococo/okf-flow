@@ -1233,6 +1233,10 @@ path = "frontend"
 language = "typescript"
 """
 
+    okf_brain_val = args.okf_brain
+    if args.with_brain and not okf_brain_val:
+        okf_brain_val = "docs/brain"
+
     content = f"""# okf-flow L2 Project Profile (v{VERSION})
 # Tip: keep `.okf-flow/` gitignored, or set `OKF_FLOW_ROOT=~/.okf-flow/workspaces/<repo>` for company repos.
 
@@ -1241,7 +1245,7 @@ name = "{git_info["repo"]}"
 stack = "{stack}"                    # backend | frontend | fullstack
 languages = [{lang_list_toml}]       # Built-in presets: python, java, go, typescript
 base_branch = "{base_branch}"        # Base branch for P5 diff review and P8 PR/MR target
-okf_brain = "{args.okf_brain}"       # Optional path to project OKF brain (e.g. docs/brain)
+okf_brain = "{okf_brain_val}"       # Optional path to project OKF brain (e.g. docs/brain)
 {modules_block}
 [workflow]
 mode = "{mode}"                      # personal | enterprise | custom
@@ -1284,6 +1288,19 @@ log_command = ""
 """
     profile_path.write_text(content.strip() + "\n", encoding="utf-8")
     update_root_index(flow_root)
+
+    brain_setup: dict[str, Any] | None = None
+    if args.with_brain:
+        brain_target = (repo_dir / okf_brain_val).resolve()
+        brain_setup = run_brain_setup(
+            brain_dir=brain_target,
+            preset="project",
+            install_if_missing=bool(args.install_okf_skill),
+            install_target="all",
+            flow_root=flow_root,
+            profile_brain_value=okf_brain_val,
+        )
+
     return emit(
         {
             "ok": True,
@@ -1294,6 +1311,8 @@ log_command = ""
             "stack": stack,
             "languages": langs,
             "base_branch": base_branch,
+            "okf_brain": okf_brain_val,
+            "brain_setup": brain_setup,
             "required_stages": mode_defaults["required_stages"],
             "optional_stages": mode_defaults["optional_stages"],
         },
@@ -2571,6 +2590,230 @@ def cmd_distill(args: argparse.Namespace) -> int:
     )
 
 
+def detect_okf_tools() -> dict[str, str]:
+    """Detect installed okf-memory CLI or okf-skill script on this host."""
+    found: dict[str, str] = {"okf_memory_cli": "", "okf_check_script": "", "sibling_installer": ""}
+    for bin_name in ("okf-memory", "okf"):
+        path = shutil.which(bin_name)
+        if path:
+            found["okf_memory_cli"] = path
+            break
+
+    home = Path.home()
+    repo_root = SKILL_DIR.parent.parent
+    candidates = [
+        home / ".agents" / "skills" / "okf" / "scripts" / "okf_check.py",
+        home / ".claude" / "skills" / "okf" / "scripts" / "okf_check.py",
+        home / ".codex" / "skills" / "okf" / "scripts" / "okf_check.py",
+        home / ".workbuddy" / "skills" / "okf" / "scripts" / "okf_check.py",
+        home / ".codebuddy" / "skills" / "okf" / "scripts" / "okf_check.py",
+        home / ".zcode" / "skills" / "okf" / "scripts" / "okf_check.py",
+        repo_root.parent / "okf-skill" / "skills" / "okf" / "scripts" / "okf_check.py",
+    ]
+    for cand in candidates:
+        if cand.exists():
+            found["okf_check_script"] = str(cand.resolve())
+            break
+
+    sibling_inst = repo_root.parent / "okf-skill" / "install.sh"
+    if sibling_inst.exists():
+        found["sibling_installer"] = str(sibling_inst.resolve())
+    return found
+
+
+def install_okf_skill_package(target: str = "all") -> dict[str, Any]:
+    """Explicitly install okf-skill when requested by user (--install-okf-skill)."""
+    tools = detect_okf_tools()
+    if tools["sibling_installer"]:
+        rc, out, err = run_subprocess(
+            ["bash", tools["sibling_installer"], "--target", target, "--scope", "global"],
+            timeout=60,
+        )
+        return {
+            "installed": rc == 0,
+            "method": "local_sibling_installer",
+            "output": (out or err)[-500:],
+        }
+
+    with tempfile.TemporaryDirectory(prefix="okf-skill-install-") as tmp_dir:
+        clone_dir = Path(tmp_dir) / "okf-skill"
+        rc_clone, out_c, err_c = run_subprocess(
+            ["git", "clone", "--depth", "1", "https://github.com/choococo/okf-skill.git", str(clone_dir)],
+            timeout=90,
+        )
+        if rc_clone == 0 and (clone_dir / "install.sh").exists():
+            rc_inst, out_i, err_i = run_subprocess(
+                [
+                    "bash",
+                    str(clone_dir / "install.sh"),
+                    "--target",
+                    target,
+                    "--scope",
+                    "global",
+                    "--mode",
+                    "copy",
+                ],
+                timeout=60,
+            )
+            return {
+                "installed": rc_inst == 0,
+                "method": "git_clone_install_sh",
+                "output": (out_i or err_i)[-500:],
+            }
+        return {
+            "installed": False,
+            "method": "git_clone_failed",
+            "output": (err_c or out_c)[-500:],
+        }
+
+
+def scaffold_minimal_okf_brain(brain_dir: Path, project_name: str) -> list[str]:
+    """Offline zero-dependency fallback creating an OKF v0.3-compliant project brain."""
+    brain_dir.mkdir(parents=True, exist_ok=True)
+    created: list[str] = []
+    today = today_str()
+    month = today[:7]
+
+    root_idx = brain_dir / "index.md"
+    if not root_idx.exists():
+        meta = {
+            "type": "index",
+            "id": "index",
+            "title": f"{project_name} OKF Brain",
+            "okf_version": "0.3",
+            "updated_at": today,
+            "tags": ["index", "okf"],
+        }
+        body = (
+            f"# {project_name} Project Brain\n\n"
+            "## Domains\n\n"
+            "- [[gotchas/index|Gotchas & Lessons]] — 研发与线上踩坑沉淀\n"
+            f"- [[journals/{month}|Journal {month}]] — 过程日志与待蒸馏条目\n"
+        )
+        root_idx.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+        created.append(str(root_idx))
+
+    g_dir = brain_dir / "gotchas"
+    g_dir.mkdir(parents=True, exist_ok=True)
+    g_idx = g_dir / "index.md"
+    if not g_idx.exists():
+        g_meta = {
+            "type": "index",
+            "id": "gotchas/index",
+            "title": "Gotchas & Lessons",
+            "okf_version": "0.3",
+            "updated_at": today,
+            "tags": ["gotcha", "index"],
+        }
+        g_body = "# Gotchas & Lessons\n\n通过 `okf_flow.py distill` 与 `/okf-update` 沉淀项目踩坑。\n"
+        g_idx.write_text(dump_frontmatter(g_meta, g_body), encoding="utf-8")
+        created.append(str(g_idx))
+
+    j_dir = brain_dir / "journals"
+    j_dir.mkdir(parents=True, exist_ok=True)
+    j_file = j_dir / f"{month}.md"
+    if not j_file.exists():
+        j_meta = {
+            "type": "journal",
+            "id": f"journals/{month}",
+            "title": f"Journal {month}",
+            "okf_version": "0.3",
+            "updated_at": today,
+            "tags": ["journal"],
+        }
+        j_body = f"# Journal {month}\n\n- `{today}` Initialized minimal OKF v0.3 brain via `okf-flow`.\n"
+        j_file.write_text(dump_frontmatter(j_meta, j_body), encoding="utf-8")
+        created.append(str(j_file))
+
+    return created
+
+
+def run_brain_setup(
+    *,
+    brain_dir: Path,
+    preset: str = "project",
+    install_if_missing: bool = False,
+    install_target: str = "all",
+    flow_root: Path | None = None,
+    profile_brain_value: str = "",
+) -> dict[str, Any]:
+    tools = detect_okf_tools()
+    install_result: dict[str, Any] | None = None
+    if not tools["okf_check_script"] and not tools["okf_memory_cli"] and install_if_missing:
+        install_result = install_okf_skill_package(target=install_target)
+        tools = detect_okf_tools()
+
+    init_method = "already_initialized"
+    created_files: list[str] = []
+    if not (brain_dir / "index.md").exists():
+        if tools["okf_check_script"]:
+            rc, out, err = run_subprocess(
+                [sys.executable, tools["okf_check_script"], "init", str(brain_dir), "--preset", preset],
+                timeout=30,
+            )
+            if rc == 0:
+                init_method = "okf_skill_check_py"
+            else:
+                created_files = scaffold_minimal_okf_brain(brain_dir, brain_dir.parent.name)
+                init_method = f"builtin_fallback (okf_check failed: {(err or out)[:120]})"
+        elif tools["okf_memory_cli"]:
+            rc, out, err = run_subprocess(
+                [tools["okf_memory_cli"], "init", str(brain_dir), "--preset", preset],
+                timeout=30,
+            )
+            if rc == 0:
+                init_method = "okf_memory_cli"
+            else:
+                created_files = scaffold_minimal_okf_brain(brain_dir, brain_dir.parent.name)
+                init_method = f"builtin_fallback (okf_memory failed: {(err or out)[:120]})"
+        else:
+            created_files = scaffold_minimal_okf_brain(brain_dir, brain_dir.parent.name)
+            init_method = "builtin_okf_v03_fallback"
+
+    updated_profile = False
+    if flow_root and (flow_root / "profile.toml").exists():
+        pfile = flow_root / "profile.toml"
+        raw = pfile.read_text(encoding="utf-8")
+        val = profile_brain_value or str(brain_dir)
+        new_raw, count = re.subn(r'(?m)^okf_brain\s*=\s*"[^"]*"', f'okf_brain = "{val}"', raw, count=1)
+        if count > 0 and new_raw != raw:
+            pfile.write_text(new_raw, encoding="utf-8")
+            updated_profile = True
+
+    return {
+        "ok": True,
+        "brain_dir": str(brain_dir),
+        "init_method": init_method,
+        "created_files": created_files,
+        "detected_tools": tools,
+        "install_result": install_result,
+        "updated_profile": updated_profile,
+        "tip": (
+            ""
+            if (tools["okf_check_script"] or tools["okf_memory_cli"])
+            else "okf-skill is not installed yet; pass --install-okf-skill (or run okf-flow/install.sh --with-okf-skill) to enable /okf, /okf-update, and BM25F search."
+        ),
+    }
+
+
+def cmd_setup_brain(args: argparse.Namespace) -> int:
+    flow_root = resolve_flow_root(args.root)
+    repo_dir = Path(args.repo_dir).resolve() if args.repo_dir else Path.cwd().resolve()
+    brain_rel = args.brain_dir or "docs/brain"
+    brain_path = Path(brain_rel).expanduser()
+    if not brain_path.is_absolute():
+        brain_path = (repo_dir / brain_path).resolve()
+    result = run_brain_setup(
+        brain_dir=brain_path,
+        preset=args.preset,
+        install_if_missing=bool(args.install_okf_skill),
+        install_target=args.target,
+        flow_root=flow_root,
+        profile_brain_value=brain_rel,
+    )
+    return emit(result, args.json, code=0)
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
     schema = {
         "name": "okf-flow",
@@ -2592,6 +2835,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "commands": [
             "init-profile",
             "init-hooks",
+            "setup-brain",
             "start",
             "status",
             "next",
@@ -2651,9 +2895,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument(
         "--okf-brain", default="", help="Optional path to project OKF brain (e.g. docs/brain)"
     )
+    p_init.add_argument(
+        "--with-brain",
+        action="store_true",
+        help="Enable full OKF loop: initialize project OKF brain (default docs/brain) and bind okf_brain",
+    )
+    p_init.add_argument(
+        "--install-okf-skill",
+        action="store_true",
+        help="If okf-skill is missing when --with-brain is set, install okf-skill automatically",
+    )
     p_init.add_argument("--repo-dir", help="Target git repo directory (default: cwd)")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing profile.toml")
     p_init.set_defaults(func=cmd_init_profile)
+
+    p_brain = sub.add_parser(
+        "setup-brain",
+        help="Initialize or connect a project OKF brain (uses okf-skill/okf-memory, optional auto-install, or offline fallback)",
+    )
+    add_common(p_brain)
+    p_brain.add_argument(
+        "--brain-dir", default="docs/brain", help="Project OKF brain directory (default: docs/brain)"
+    )
+    p_brain.add_argument("--preset", choices=["project", "memory", "company"], default="project")
+    p_brain.add_argument("--repo-dir", help="Target repo directory (default: cwd)")
+    p_brain.add_argument(
+        "--install-okf-skill",
+        action="store_true",
+        help="Automatically install okf-skill globally if not already installed",
+    )
+    p_brain.add_argument(
+        "--target", default="all", help="Target platform when installing okf-skill (default: all)"
+    )
+    p_brain.set_defaults(func=cmd_setup_brain)
 
     p_hooks = sub.add_parser(
         "init-hooks", help="Generate host PreToolUse/Stop hook config and optional git commit-msg hook"

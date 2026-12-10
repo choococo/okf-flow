@@ -693,6 +693,49 @@ class OkfFlowTests(unittest.TestCase):
         self.assertTrue(hook_file.exists())
         self.assertIn("guard commit --msg-file", hook_file.read_text(encoding="utf-8"))
 
+    def test_init_profile_with_brain_and_setup_brain_offline_fallback(self) -> None:
+        # 1. init-profile --with-brain initializes docs/brain and records okf_brain
+        rc, data = run_cli(
+            "init-profile",
+            "--mode",
+            "personal",
+            "--provider",
+            "local",
+            "--with-brain",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc, 0)
+        assert isinstance(data, dict)
+        self.assertEqual(data["okf_brain"], "docs/brain")
+        self.assertTrue((self.repo / "docs" / "brain" / "index.md").exists())
+
+        # 2. Direct offline fallback produces valid OKF v0.3 skeleton
+        offline_brain = Path(self.tmp.name) / "offline-brain"
+        created = okf_flow.scaffold_minimal_okf_brain(offline_brain, "demo-corp")
+        self.assertTrue(len(created) >= 3)
+        self.assertTrue((offline_brain / "index.md").exists())
+        self.assertTrue((offline_brain / "gotchas" / "index.md").exists())
+
+        # 3. Standalone setup-brain updates profile.toml okf_brain
+        rc_sb, sb = run_cli(
+            "setup-brain",
+            "--brain-dir",
+            "custom_brain",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc_sb, 0)
+        assert isinstance(sb, dict)
+        self.assertTrue(sb["updated_profile"])
+        self.assertIn('okf_brain = "custom_brain"', (self.root / "profile.toml").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

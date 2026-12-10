@@ -16,11 +16,13 @@
 | **`okf-skill`（可选搭档）** | **项目长期知识大脑**（架构 ADR、接口规范、历史踩坑 `gotchas/`、团队约定） | 项目内 `docs/brain/`（由 `/okf-init` 创建） | **是**（随项目共享） |
 
 - **只用 `okf-flow`（零前置依赖）**：执行 `init-profile` 和 `start` 时，`okf_flow.py` 会**自动初始化自己的 OKF 账本目录**（自带 `index.md`、`profile.toml`、`runs/<run-id>/`），直接就能走完整研发工作流。
-- **组合使用 `okf-skill` + `okf-flow`（推荐完整闭环）**：
-  1. 用 `/okf-init` 在项目里建一个 `docs/brain/`（只需做一次）；
-  2. 在 `profile.toml` 里配一行 `okf_brain = "docs/brain"`；
-  3. 每次开发到 **G1 / P5** 时，按改动文件路径从 `docs/brain/` 召回历史踩坑；
-  4. 每次发布完 **P8**（或排障完 **O2**），执行 `okf_flow.py distill --write-journal`，把本轮经验沉淀进 `docs/brain/journals/` 并经 `/okf-update` 升格为长期规范。
+- **组合使用 `okf-skill` + `okf-flow`（一键可选、缺了可自动安装）**：
+  - 安装技能时：加上 `--with-okf-skill`（`./install.sh --target all --scope global --with-okf-skill`），若本机没装 `okf-skill` 会自动安装；
+  - 初始化项目时：传 `--with-brain`（如 `okf_flow.py init-profile --with-brain --install-okf-skill`）或单独执行 `okf_flow.py setup-brain --install-okf-skill`：
+    1. 本机已装 `okf-skill` / `okf-memory` → 直接调用它初始化 `docs/brain/` 并写入 `profile.toml`；
+    2. 本机未装且传入 `--install-okf-skill` → 自动安装 `okf-skill` 再初始化；
+    3. 公司内网断外网/不安装 `okf-skill` → 自动回退用内置纯标准库生成完全符合 OKF v0.3 的最小 `docs/brain/` 骨架，绝不卡死！
+  - 在聊天里调用 `/flow-start` 时，Agent 也会主动让你选择“独立模式”还是“完整 OKF 闭环模式”，缺 `okf-skill` 时经你确认后再自动安装。
 
 ---
 

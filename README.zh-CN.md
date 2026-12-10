@@ -65,8 +65,11 @@
 ```bash
 cd okf-flow
 
-# 一键软链安装到本机全部主流 Agent
+# 一键软链安装到本机全部主流 Agent（仅 okf-flow 独立版）
 ./install.sh --target all --scope global
+
+# 一键安装 okf-flow + 自动检测并补装 okf-skill（完整 OKF 知识闭环版）
+./install.sh --target all --scope global --with-okf-skill
 
 # 或安装到指定平台（agents / antigravity / claude / codex / workbuddy / codebuddy / zcode）
 ./install.sh --target claude --scope global
