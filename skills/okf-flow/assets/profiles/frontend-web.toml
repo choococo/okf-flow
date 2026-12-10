@@ -1,0 +1,28 @@
+# Example L2 Profile: Frontend Web Application
+
+[project]
+name = "my-web-frontend"
+stack = "frontend"
+languages = ["typescript"]
+base_branch = "main"
+okf_brain = "docs/brain"
+
+[release]
+provider = "github_actions"
+tag_pattern = "preview/{date}-{slug}"
+require_green_ci = true
+draft_pr = false
+
+[hooks.review]
+command = ""
+reviewer_ignore = ["package-lock.json", "pnpm-lock.yaml", "dist/*"]
+
+[hooks.test_data]
+mode = "frontend_scenarios"
+command = ""
+
+[hooks.verify]
+# P7 hook slot: Playwright / Chrome DevTools check (console errors + network 4xx/5xx + screenshots)
+mode = "browser_e2e"
+command = ""
+log_command = ""

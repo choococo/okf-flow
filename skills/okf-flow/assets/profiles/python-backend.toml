@@ -1,0 +1,30 @@
+# Example L2 Profile: Python Backend Service + GitHub Actions Release Pipeline
+
+[project]
+name = "my-python-service"
+stack = "backend"
+languages = ["python"]
+base_branch = "release"
+okf_brain = "docs/brain"
+
+[release]
+provider = "github_actions"
+tag_pattern = "test/{date}-{slug}"
+require_green_ci = true
+draft_pr = false
+
+[hooks.review]
+# Example: invoke external reviewer CLI against release..HEAD
+command = ""
+reviewer_ignore = ["uv.lock", "migrations/*", "tests/fixtures/*"]
+
+[hooks.test_data]
+# P6 hook slot: connect your read-only test DB query tool / MCP
+mode = "readonly_db"
+command = ""
+
+[hooks.verify]
+# P7 hook slot: run test-env HTTP/pytest verification & fetch service logs
+mode = "api_and_logs"
+command = ""
+log_command = ""

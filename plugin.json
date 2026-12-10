@@ -1,0 +1,27 @@
+{
+  "name": "okf-flow",
+  "displayName": "OKF Flow",
+  "version": "0.2.0",
+  "description": "Zero-dependency OKF-Native Agent Coding Workflow with deterministic stage gates (G1-P8 + O1-O2), multi-language presets (Python/Java/Go/TypeScript), code-level guardrails, and built-in GitHub Actions release pipeline.",
+  "author": {
+    "name": "okf-ecosystem",
+    "url": "https://github.com/choococo/okf-flow"
+  },
+  "homepage": "https://github.com/choococo/okf-flow",
+  "repository": "https://github.com/choococo/okf-flow",
+  "license": "MIT",
+  "keywords": [
+    "okf",
+    "coding-workflow",
+    "stage-machine",
+    "code-review",
+    "github-actions",
+    "agent-skills"
+  ],
+  "suggestedPrompts": [
+    "Initialize an okf-flow profile for this Python backend service with release base branch",
+    "Start a new okf-flow dev run for fixing order timeout logic",
+    "Run P5 independent review against release branch and g2-spec.md",
+    "Run the P8 GitHub Actions release plan and prepare a PR"
+  ]
+}

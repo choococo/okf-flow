@@ -1,0 +1,20 @@
+# Built-in TypeScript / Frontend Language Preset
+
+[language]
+name = "typescript"
+ecosystem = "node / vite / vitest / eslint"
+
+[commands]
+compile = "npm run build"
+lint = "npm run lint"
+typecheck = "npm run typecheck"
+test = "npm test"
+
+[review]
+checklist = [
+  "检查 TypeScript 严格类型（避免新增 any / as unknown as 掩盖接口字段漂移）",
+  "检查前端调用契约是否与 G2 接口文档一致（字段名、可空性、错误态处理）",
+  "检查事件监听、定时器、订阅与副作用清理，防止组件卸载后内存泄露",
+  "检查空态、加载态、异常态、按钮防重提交以及移动端/桌面端响应式布局",
+  "检查 XSS/v-html/dangerouslySetInnerHTML 安全风险与敏感信息不写入 localStorage",
+]

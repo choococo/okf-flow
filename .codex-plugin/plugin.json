@@ -1,0 +1,20 @@
+{
+  "name": "okf-flow",
+  "version": "0.2.0",
+  "description": "Zero-dependency OKF-Native Agent Coding Workflow with deterministic stage gates (G1-P8 + O1-O2), multi-language presets (Python/Java/Go/TypeScript), code-level guardrails, and built-in GitHub Actions release pipeline.",
+  "author": {
+    "name": "okf-ecosystem",
+    "url": "https://github.com/choococo/okf-flow"
+  },
+  "homepage": "https://github.com/choococo/okf-flow",
+  "repository": "https://github.com/choococo/okf-flow",
+  "license": "MIT",
+  "keywords": [
+    "okf",
+    "coding-workflow",
+    "stage-machine",
+    "github-actions",
+    "code-review"
+  ],
+  "skills": "./skills/"
+}

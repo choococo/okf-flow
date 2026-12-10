@@ -1,0 +1,22 @@
+# L2 Profile: Personal Development (Lean Mode + GitHub / Local)
+# 适合个人项目：G1/G3/G4/P5/P8 必选，G2/P6/P7/P11 按需跳过，但仍强校验 AC 需求完整度与独立评审。
+
+[project]
+name = "my-personal-project"
+stack = "backend"
+languages = ["python"]
+base_branch = "main"
+okf_brain = "docs/brain"
+
+[workflow]
+mode = "personal"
+required_stages = ["G1", "G3", "G4", "P5", "P8"]
+optional_stages = ["G2", "P6", "P7", "P11"]
+approval_stages = ["G1", "P8"]
+require_ac_traceability = true
+
+[release]
+provider = "github"                  # 也可改为 "local" 实现纯本地发版
+tag_pattern = "v{date}-{slug}"
+require_green_ci = true
+draft_pr = false

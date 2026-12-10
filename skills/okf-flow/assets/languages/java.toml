@@ -1,0 +1,19 @@
+# Built-in Java Language Preset (Maven / Gradle / Spring services)
+
+[language]
+name = "java"
+ecosystem = "maven / gradle / spring"
+
+[commands]
+compile = "mvn -q test-compile"
+lint = "mvn -q checkstyle:check"
+test = "mvn -q test"
+
+[review]
+checklist = [
+  "检查 @Transactional 失效场景（同类内部自调用、非 public 方法、checked exception 未指定 rollbackFor）",
+  "检查 MyBatis / JPA 循环查库（N+1）、大表无索引条件与分页深翻页",
+  "检查空指针（Optional/null 判断）、并发集合与共享可变 Bean 状态",
+  "检查 DTO/VO 序列化兼容（Jackson 字段变更、枚举反序列化）与统一异常码",
+  "检查日志脱敏（手机号、证件号、Token 不落盘）与连接/流资源释放",
+]

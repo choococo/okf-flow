@@ -1,0 +1,20 @@
+# Built-in Python Language Preset (First-class default for backend services)
+
+[language]
+name = "python"
+ecosystem = "uv / pytest / ruff"
+
+[commands]
+compile = "python3 -m compileall -q ."
+lint = "uv run ruff check ."
+typecheck = "uv run mypy ."
+test = "uv run pytest -q"
+
+[review]
+checklist = [
+  "检查异步函数（async/await）中是否混入同步阻塞 I/O（如 requests、同步 DB 驱动、time.sleep）",
+  "检查数据库事务边界、会话关闭（context manager）与潜在 N+1 查询",
+  "检查可变默认参数（def f(x=[])）、裸 except 吞异常以及敏感信息打日志",
+  "检查 Pydantic/dataclass 校验模型与接口入参/出参兼容性（是否破坏老客户端）",
+  "检查新增依赖是否在 pyproject.toml / uv.lock 中受控引入",
+]

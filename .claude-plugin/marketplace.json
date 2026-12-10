@@ -1,0 +1,34 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "okf-flow",
+  "version": "0.2.0",
+  "description": "Zero-dependency OKF-Native Agent Coding Workflow with deterministic stage gates (G1-P8 + O1-O2), multi-language presets (Python/Java/Go/TypeScript), code-level guardrails, and built-in GitHub Actions release pipeline.",
+  "owner": {
+    "name": "choococo",
+    "url": "https://github.com/choococo"
+  },
+  "plugins": [
+    {
+      "name": "okf-flow",
+      "version": "0.2.0",
+      "description": "OKF-Native Agent Coding Workflow skills (/okf-flow, /flow-start, /flow-next, /flow-review, /flow-release, /flow-debug) with zero-dependency Python 3 stage-machine CLI.",
+      "author": {
+        "name": "choococo",
+        "url": "https://github.com/choococo"
+      },
+      "homepage": "https://github.com/choococo/okf-flow",
+      "repository": "https://github.com/choococo/okf-flow",
+      "license": "MIT",
+      "category": "development",
+      "keywords": [
+        "okf",
+        "coding-workflow",
+        "stage-machine",
+        "github-actions",
+        "code-review",
+        "agent-skills"
+      ],
+      "source": "./"
+    }
+  ]
+}

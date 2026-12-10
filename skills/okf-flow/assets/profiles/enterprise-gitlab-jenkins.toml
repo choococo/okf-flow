@@ -1,0 +1,39 @@
+# L2 Profile: Enterprise Internal Repo (Strict Mode + GitLab CI / Jenkins + Test DB)
+# 适合公司内部项目：G1-P8 全门禁必选，账本建议放 ~/.okf-flow/workspaces/<repo> 不入公司 Git 历史。
+
+[project]
+name = "corp-order-service"
+stack = "backend"
+languages = ["python"]               # 支持多语言：["python", "java", "go"]
+base_branch = "release"
+okf_brain = "docs/brain"
+
+[workflow]
+mode = "enterprise"
+required_stages = ["G1", "G2", "G3", "G4", "P5", "P6", "P7", "P8"]
+optional_stages = ["P11"]
+approval_stages = ["G1", "G2", "P8"]
+require_ac_traceability = true
+
+[release]
+provider = "gitlab"                  # 可选：gitlab | jenkins | github | custom
+tag_pattern = "test/{date}-{slug}"
+require_green_ci = true
+draft_pr = false
+# 若使用 Jenkins 或内部发布系统，切换 provider = "jenkins" 或 "custom" 并填写以下模板：
+tag_command = ""
+watch_command = ""
+pr_command = ""
+
+[hooks.review]
+command = ""                         # 可挂载公司内部静态审查 CLI（对比 release..HEAD）
+reviewer_ignore = ["uv.lock", "migrations/*", "dist/*"]
+
+[hooks.test_data]
+mode = "readonly_db"                 # 强制配合 `okf_flow.py guard db_query` 只读校验
+command = ""
+
+[hooks.verify]
+mode = "api_and_logs"                # 测服接口调用 + 日志检索脚本
+command = ""
+log_command = ""

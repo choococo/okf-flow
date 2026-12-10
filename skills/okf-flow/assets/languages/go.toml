@@ -1,0 +1,19 @@
+# Built-in Go Language Preset (go test -race / golangci-lint)
+
+[language]
+name = "go"
+ecosystem = "go modules / golangci-lint"
+
+[commands]
+compile = "go build ./..."
+lint = "golangci-lint run"
+test = "go test -race ./..."
+
+[review]
+checklist = [
+  "检查 goroutine 生命周期与退出条件，防止 goroutine 泄露或无界并发",
+  "检查 context.Context 是否透传并正确响应超时与取消（cancel defer）",
+  "检查 error 是否被静默忽略、是否正确使用 %w 包装与 errors.Is/As 判断",
+  "检查 map 并发读写、slice 扩容共享底层数组以及 defer 在循环内的误用",
+  "检查 HTTP/DB Body、Rows 是否严格 Close 并在 Close 前校验 err",
+]

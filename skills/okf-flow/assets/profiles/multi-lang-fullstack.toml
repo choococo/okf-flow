@@ -1,0 +1,37 @@
+# Example L2 Profile: Multi-Language Fullstack (Python Backend + TypeScript Frontend + Optional Go Service)
+
+[project]
+name = "my-fullstack-app"
+stack = "fullstack"
+languages = ["python", "typescript"]
+base_branch = "release"
+okf_brain = "docs/brain"
+
+[[modules]]
+name = "api"
+path = "backend"
+language = "python"
+
+[[modules]]
+name = "web"
+path = "frontend"
+language = "typescript"
+
+[release]
+provider = "github_actions"
+tag_pattern = "test/{date}-{slug}"
+require_green_ci = true
+draft_pr = false
+
+[hooks.review]
+command = ""
+reviewer_ignore = ["uv.lock", "package-lock.json", "dist/*"]
+
+[hooks.test_data]
+mode = "readonly_db_and_scenarios"
+command = ""
+
+[hooks.verify]
+mode = "api_and_browser_e2e"
+command = ""
+log_command = ""

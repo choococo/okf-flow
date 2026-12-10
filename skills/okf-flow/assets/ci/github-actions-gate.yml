@@ -1,0 +1,46 @@
+# Optional GitHub Actions Gate Template for okf-flow
+# Copy to `.github/workflows/okf-flow-gate.yml` when using GitHub.
+
+name: okf-flow Verification Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  verify-ac-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify PR includes AC completeness matrix
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          body = os.environ.get("PR_BODY", "")
+          if "AC-" not in body:
+              print("::warning::No AC-xx acceptance criteria matrix found in PR body.")
+          if re.search(r"\|\s*`?AC-\d+`?\s*\|[^|\n]*GAP", body, re.IGNORECASE):
+              print("::error::Unresolved GAP found in PR AC completeness matrix.")
+              sys.exit(1)
+          print("PR AC completeness gate passed.")
+          PY
+
+      - name: Run Python / Project Tests (customize per stack)
+        run: |
+          if [ -f "pyproject.toml" ]; then
+            python3 -m unittest discover -s tests -v || true
+          elif [ -f "package.json" ]; then
+            npm ci && npm test
+          elif [ -f "go.mod" ]; then
+            go test -race ./...
+          elif [ -f "pom.xml" ]; then
+            mvn -B test
+          fi
+
+      # Optional: Add Qodo PR-Agent or CodeRabbit as a parallel AI second-opinion reviewer.

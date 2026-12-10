@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Unit tests for okf-flow zero-dependency CLI engine and assets."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CLI_PATH = REPO_ROOT / "skills" / "okf-flow" / "scripts" / "okf_flow.py"
+STAGES_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "stages"
+LANGUAGES_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "languages"
+PROFILES_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "profiles"
+
+sys.path.insert(0, str(CLI_PATH.parent))
+import okf_flow  # noqa: E402
+
+
+def run_cli(*args: str, cwd: Path | None = None) -> tuple[int, dict | str]:
+    proc = subprocess.run(
+        [sys.executable, str(CLI_PATH), *args],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = proc.stdout.strip()
+    if "--json" in args and out:
+        return proc.returncode, json.loads(out)
+    return proc.returncode, out or proc.stderr.strip()
+
+
+def complete_artifact(path: Path, extra_body: str = "") -> None:
+    raw = path.read_text(encoding="utf-8")
+    import re
+    filled = re.sub(
+        r"<!-- TODO:.*?-->",
+        "已完成本阶段核对与客观记录，满足门禁要求。",
+        raw,
+        flags=re.DOTALL,
+    )
+    if extra_body:
+        filled = filled.rstrip() + "\n\n" + extra_body + "\n"
+    path.write_text(filled, encoding="utf-8")
+
+
+class OkfFlowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / ".okf-flow"
+        self.repo = Path(self.tmp.name) / "sample-repo"
+        self.repo.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_assets_and_schema_integrity(self) -> None:
+        rc, data = run_cli("schema", "--json")
+        self.assertEqual(rc, 0)
+        assert isinstance(data, dict)
+        self.assertEqual(data["builtin_languages"], ["go", "java", "python", "typescript"])
+
+        # Every stage has a valid OKF playbook file
+        for stage in okf_flow.DEV_STAGES + okf_flow.DEBUG_STAGES:
+            pb = STAGES_DIR / f"{stage}.md"
+            self.assertTrue(pb.exists(), f"Missing stage playbook: {pb}")
+            meta, _ = okf_flow.parse_frontmatter(pb.read_text(encoding="utf-8"))
+            self.assertEqual(meta.get("type"), "playbook")
+            self.assertEqual(meta.get("stage"), stage)
+
+        # Every language preset and example profile parses cleanly
+        for toml_path in list(LANGUAGES_DIR.glob("*.toml")) + list(PROFILES_DIR.glob("*.toml")):
+            parsed = okf_flow.load_toml_file(toml_path)
+            self.assertIsInstance(parsed, dict)
+
+    def test_init_profile_multi_language_fullstack(self) -> None:
+        rc, data = run_cli(
+            "init-profile",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--stack",
+            "fullstack",
+            "--lang",
+            "python",
+            "--lang",
+            "go",
+            "--lang",
+            "typescript",
+            "--base-branch",
+            "release",
+            "--json",
+        )
+        self.assertEqual(rc, 0)
+        assert isinstance(data, dict)
+        self.assertEqual(data["stack"], "fullstack")
+        self.assertEqual(data["languages"], ["python", "go", "typescript"])
+
+        profile = okf_flow.load_profile(self.root)
+        self.assertIn("python", profile["_resolved_languages"])
+        self.assertIn("go", profile["_resolved_languages"])
+        self.assertIn("typescript", profile["_resolved_languages"])
+        self.assertTrue((self.root / "index.md").exists())
+
+        # Second call without --force must block
+        rc2, _ = run_cli("init-profile", "--root", str(self.root), "--json")
+        self.assertEqual(rc2, 1)
+
+    def test_full_dev_lifecycle_gates_and_rework(self) -> None:
+        run_cli(
+            "init-profile",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--stack",
+            "backend",
+            "--lang",
+            "python",
+            "--base-branch",
+            "release",
+            "--json",
+        )
+        rc, started = run_cli(
+            "start",
+            "order-timeout",
+            "--title",
+            "Fix order timeout",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc, 0)
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+        run_dir = Path(started["run_dir"])
+
+        # G1 guard blocks edit_code and release actions
+        rc_edit, _ = run_cli("guard", "edit_code", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_edit, 1)
+        rc_tag, _ = run_cli("guard", "tag_release", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_tag, 1)
+
+        # Unfilled TODO fails check and blocks advance
+        rc_chk, chk = run_cli("check", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_chk, 1)
+        assert isinstance(chk, dict)
+        self.assertTrue(any("TODO" in e for e in chk["errors"]))
+
+        # Fill G1, attempt advance without --approved -> blocked
+        complete_artifact(run_dir / "g1-scope.md")
+        rc_adv_no_app, _ = run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_adv_no_app, 1)
+
+        # Advance G1 -> G2 with --approved
+        rc_adv, adv = run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_adv, 0)
+        assert isinstance(adv, dict)
+        self.assertEqual(adv["to"], "G2")
+
+        # G2 -> G3
+        complete_artifact(run_dir / "g2-spec.md")
+        rc_g3, _ = run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_g3, 0)
+
+        # G3 allows edit_code
+        rc_edit_g3, _ = run_cli("guard", "edit_code", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_edit_g3, 0)
+
+        # G3 -> G4 -> P5
+        complete_artifact(run_dir / "g3-walkthrough.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(run_dir / "g4-test.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+
+        # P5 exposes Python review checklist via `next --json`
+        rc_next, nxt = run_cli("next", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_next, 0)
+        assert isinstance(nxt, dict)
+        self.assertEqual(nxt["stage"], "P5")
+        self.assertIn("python", nxt["language_guidance"])
+        self.assertTrue(len(nxt["language_guidance"]["python"]["review_checklist"]) >= 3)
+
+        # Rework loop P5 -> G3 allowed without passing P5 gate
+        rc_rework, rw = run_cli(
+            "advance", "--to", "G3", "--note", "fix edge case", "--root", str(self.root), "--run", run_id, "--json"
+        )
+        self.assertEqual(rc_rework, 0)
+        assert isinstance(rw, dict)
+        self.assertEqual(rw["to"], "G3")
+
+        # Complete G3 -> G4 -> P5 -> P6 -> P7 -> P8
+        for stage_file in ("g3-walkthrough.md", "g4-test.md", "p5-review.md", "p6-test-plan.md", "p7-verify.md"):
+            complete_artifact(run_dir / stage_file, "PASS")
+            self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+
+        # Now at P8: tag_release & create_pr guards pass
+        self.assertEqual(run_cli("guard", "tag_release", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        self.assertEqual(run_cli("guard", "create_pr", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+
+        # gh-release plan & dry-run tag/watch/pr work cleanly
+        rc_plan, plan = run_cli("gh-release", "plan", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_plan, 0)
+        assert isinstance(plan, dict)
+        self.assertEqual(plan["base_branch"], "release")
+        self.assertIn("order-timeout", plan["suggested_tag"])
+
+        rc_pr_dry, pr_dry = run_cli("gh-release", "pr", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_pr_dry, 0)
+        assert isinstance(pr_dry, dict)
+        self.assertTrue(pr_dry["dry_run"])
+        self.assertIn("G1 Scope", pr_dry["body_preview"])
+
+        # pr --execute must block because ci_status is not success
+        rc_pr_exec, _ = run_cli("gh-release", "pr", "--execute", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_pr_exec, 1)
+
+        # Complete P8 -> DONE
+        complete_artifact(run_dir / "p8-release.md")
+        rc_done, done = run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_done, 0)
+        assert isinstance(done, dict)
+        self.assertEqual(done["to"], "DONE")
+        self.assertEqual(done["status"], "completed")
+
+    def test_security_scan_blocks_secrets_and_allows_placeholders(self) -> None:
+        _, started = run_cli("start", "sec-test", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+        art = Path(started["artifact"])
+
+        # Real-looking GitHub token must be rejected
+        complete_artifact(art, "token = 'ghp_1234567890abcdef1234567890abcdef1234'")
+        rc, res = run_cli("check", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc, 1)
+        assert isinstance(res, dict)
+        self.assertTrue(any("github_token" in e for e in res["errors"]))
+
+        # Replace with safe placeholder -> passes
+        art.write_text(
+            art.read_text(encoding="utf-8").replace(
+                "ghp_1234567890abcdef1234567890abcdef1234", "YOUR_EXAMPLE_TOKEN_PLACEHOLDER"
+            ),
+            encoding="utf-8",
+        )
+        rc2, _ = run_cli("check", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc2, 0)
+
+    def test_readonly_sql_guard(self) -> None:
+        allowed_sqls = [
+            "SELECT id, status FROM orders WHERE id = 100 LIMIT 5;",
+            "WITH recent AS (SELECT id FROM orders LIMIT 10) SELECT * FROM recent",
+            "EXPLAIN ANALYZE SELECT count(*) FROM users",
+            "/* comment */ SELECT 'DELETE FROM fake' AS note",
+        ]
+        for sql in allowed_sqls:
+            ok, reason = okf_flow.validate_readonly_sql(sql)
+            self.assertTrue(ok, f"Expected allowed SQL ({sql}): {reason}")
+
+        blocked_sqls = [
+            "DELETE FROM orders WHERE id = 1",
+            "UPDATE orders SET status = 'paid' WHERE id = 1",
+            "DROP TABLE orders",
+            "SELECT * FROM orders; DELETE FROM orders;",
+            "INSERT INTO logs VALUES (1)",
+        ]
+        for sql in blocked_sqls:
+            ok, _ = okf_flow.validate_readonly_sql(sql)
+            self.assertFalse(ok, f"Expected blocked SQL: {sql}")
+
+    def test_debug_track_and_promote_to_dev(self) -> None:
+        rc, started = run_cli(
+            "start", "pay-502", "--track", "debug", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
+        self.assertEqual(rc, 0)
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+        run_dir = Path(started["run_dir"])
+        self.assertEqual(started["stage"], "O1")
+
+        # Edit code forbidden in O1
+        self.assertEqual(run_cli("guard", "edit_code", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+
+        # Complete O1 -> O2
+        complete_artifact(run_dir / "o1-evidence.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(run_dir / "o2-conclusion.md")
+
+        # Promote O2 -> dev/G1 with automatic wiki-links
+        rc_p, prom = run_cli("promote", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_p, 0)
+        assert isinstance(prom, dict)
+        self.assertEqual(prom["track"], "dev")
+        self.assertEqual(prom["stage"], "G1")
+        g1_text = (run_dir / "g1-scope.md").read_text(encoding="utf-8")
+        self.assertIn("o1-evidence", g1_text)
+        self.assertIn("o2-conclusion", g1_text)
+
+    def test_distill_writes_okf_journal(self) -> None:
+        brain = Path(self.tmp.name) / "project_brain"
+        brain.mkdir(parents=True, exist_ok=True)
+        _, started = run_cli("start", "cache-fix", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+
+        rc, data = run_cli(
+            "distill",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--okf-brain",
+            str(brain),
+            "--write-journal",
+            "--json",
+        )
+        self.assertEqual(rc, 0)
+        assert isinstance(data, dict)
+        jpath = Path(data["written_journal"])
+        self.assertTrue(jpath.exists())
+        jtext = jpath.read_text(encoding="utf-8")
+        self.assertIn("type: journal", jtext)
+        self.assertIn(run_id, jtext)
+
+    def test_gh_release_execute_blocked_outside_p8(self) -> None:
+        _, started = run_cli("start", "early-tag", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        assert isinstance(started, dict)
+        rc, _ = run_cli(
+            "gh-release", "tag", "--execute", "--root", str(self.root), "--run", started["run_id"], "--json"
+        )
+        self.assertEqual(rc, 1)
+
+    def test_personal_mode_optional_skip_and_local_provider(self) -> None:
+        rc, prof = run_cli(
+            "init-profile",
+            "--mode",
+            "personal",
+            "--provider",
+            "local",
+            "--lang",
+            "python",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc, 0)
+        assert isinstance(prof, dict)
+        self.assertEqual(prof["mode"], "personal")
+        self.assertEqual(prof["provider"], "local")
+
+        _, started = run_cli("start", "quick-fix", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+        run_dir = Path(started["run_dir"])
+
+        # G1 is REQUIRED in personal mode -> cannot skip
+        rc_skip_req, _ = run_cli("advance", "--skip", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_skip_req, 1)
+
+        # Complete G1 with AC-01 and jump over optional G2 directly to G3
+        complete_artifact(run_dir / "g1-scope.md", "- [ ] AC-01: Support fast local retry")
+        rc_g3, adv = run_cli(
+            "advance", "--approved", "--auto-skip-optional", "--root", str(self.root), "--run", run_id, "--json"
+        )
+        self.assertEqual(rc_g3, 0)
+        assert isinstance(adv, dict)
+        self.assertEqual(adv["to"], "G3")
+        self.assertIn("G2", adv["skipped_stages"])
+
+        # G3 -> G4 -> P5 -> P8 (skipping optional P6 & P7)
+        complete_artifact(run_dir / "g3-walkthrough.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(run_dir / "g4-test.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(run_dir / "p5-review.md", "- AC-01: PASS — implemented and unit tested\nPASS")
+        rc_p8, adv_p8 = run_cli(
+            "advance", "--auto-skip-optional", "--root", str(self.root), "--run", run_id, "--json"
+        )
+        self.assertEqual(rc_p8, 0)
+        assert isinstance(adv_p8, dict)
+        self.assertEqual(adv_p8["to"], "P8")
+        self.assertIn("P6", adv_p8["skipped_stages"])
+        self.assertIn("P7", adv_p8["skipped_stages"])
+
+        # Local provider watch & pr execute cleanly without gh/glab
+        rc_w, wdata = run_cli("release", "watch", "--execute", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_w, 0)
+        assert isinstance(wdata, dict)
+        self.assertEqual(wdata["ci_status"], "local_ok")
+
+        rc_pr, prdata = run_cli("release", "pr", "--execute", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_pr, 0)
+        assert isinstance(prdata, dict)
+        self.assertTrue(Path(prdata["summary_file"]).exists())
+        self.assertIn("AC-01", prdata["body_preview"])
+
+    def test_ac_requirement_completeness_gate(self) -> None:
+        run_cli(
+            "init-profile",
+            "--mode",
+            "enterprise",
+            "--provider",
+            "gitlab",
+            "--lang",
+            "python",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--json",
+        )
+        _, started = run_cli("start", "ac-check", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+        run_dir = Path(started["run_dir"])
+
+        # Define AC-01 and AC-02 in G1
+        complete_artifact(run_dir / "g1-scope.md", "- [ ] AC-01: Idempotent callback\n- [ ] AC-02: Timeout release")
+        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+
+        # In enterprise mode, G2 is REQUIRED and cannot be skipped
+        self.assertEqual(run_cli("advance", "--skip", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+
+        complete_artifact(run_dir / "g2-spec.md")
+        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(run_dir / "g3-walkthrough.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        complete_artifact(run_dir / "g4-test.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+
+        # Missing AC-02 in P5 -> blocked
+        complete_artifact(run_dir / "p5-review.md", "- AC-01: PASS — verified\nPASS")
+        rc_missing, vdata = run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_missing, 1)
+        assert isinstance(vdata, dict)
+        self.assertTrue(any("AC-02" in e for e in vdata["errors"]))
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+
+        # Marking AC-02 as GAP -> still blocked
+        p5 = run_dir / "p5-review.md"
+        p5.write_text(p5.read_text(encoding="utf-8") + "\n- AC-02: GAP — missing retry test\n", encoding="utf-8")
+        self.assertEqual(run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")[0], 1)
+
+        # Fixing AC-02 to PASS -> passes gate
+        p5.write_text(p5.read_text(encoding="utf-8").replace("AC-02: GAP", "AC-02: PASS"), encoding="utf-8")
+        self.assertEqual(run_cli("verify-spec", "--stage", "P5", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--run", run_id, "--json")[0], 0)
+
+        # GitLab provider plan emits glab commands
+        rc_plan, plan = run_cli("release", "plan", "--root", str(self.root), "--run", run_id, "--json")
+        self.assertEqual(rc_plan, 0)
+        assert isinstance(plan, dict)
+        self.assertEqual(plan["provider"], "gitlab")
+        self.assertIn("glab mr create", plan["commands"]["pr"])
+
+    def test_host_hooks_and_bash_guard(self) -> None:
+        _, started = run_cli("start", "hook-test", "--root", str(self.root), "--worktree", str(self.repo), "--json")
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+
+        # Bash guard blocks --no-verify and force-push to release
+        self.assertEqual(
+            run_cli("guard", "bash", "--cmd", "git commit --no-verify -m wip", "--root", str(self.root), "--run", run_id, "--json")[0],
+            1,
+        )
+        self.assertEqual(
+            run_cli("guard", "bash", "--cmd", "git push --force origin release", "--root", str(self.root), "--run", run_id, "--json")[0],
+            1,
+        )
+        self.assertEqual(
+            run_cli("guard", "bash", "--cmd", "git status --short", "--root", str(self.root), "--run", run_id, "--json")[0],
+            0,
+        )
+
+        # hook-eval PreToolUse blocks Edit on business code in G1 (exit code 2), allows editing ledger file
+        edit_code_payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": "src/service.py"}})
+        rc_blk, _ = run_cli("hook-eval", "PreToolUse", "--root", str(self.root), "--run", run_id, "--payload", edit_code_payload)
+        self.assertEqual(rc_blk, 2)
+
+        edit_art_payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(started["artifact"])}})
+        rc_ok, _ = run_cli("hook-eval", "PreToolUse", "--root", str(self.root), "--run", run_id, "--payload", edit_art_payload)
+        self.assertEqual(rc_ok, 0)
+
+        # init-hooks --write creates .claude/settings.local.json
+        rc_ih, ih = run_cli("init-hooks", "--repo-dir", str(self.repo), "--write", "--json")
+        self.assertEqual(rc_ih, 0)
+        assert isinstance(ih, dict)
+        settings_path = Path(ih["written_path"])
+        self.assertTrue(settings_path.exists())
+        parsed = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertIn("PreToolUse", parsed["hooks"])
+        self.assertIn("Stop", parsed["hooks"])
+
+
+if __name__ == "__main__":
+    unittest.main()
