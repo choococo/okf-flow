@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.3.0).
+"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.4.0).
 
 Pure Python 3 standard library implementation combining OKF v0.3 theory with
 proven industry SDD & agent-verification patterns:
@@ -42,15 +42,92 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 ASSETS_DIR = SKILL_DIR / "assets"
 STAGES_DIR = ASSETS_DIR / "stages"
 LANGUAGES_DIR = ASSETS_DIR / "languages"
+FLOWS_DIR = ASSETS_DIR / "flows"
 
 DEV_STAGES = ("G1", "G2", "G3", "G4", "P5", "P6", "P7", "P8", "P11")
 DEBUG_STAGES = ("O1", "O2")
+RISK_LEVELS = ("L0", "L1", "L2", "L3")
+RISK_DESCRIPTIONS: dict[str, str] = {
+    "L0": "极简变更（文案/文档/单行配置）",
+    "L1": "低风险小改（局部修复/已有模式微调）",
+    "L2": "标准需求（新功能/多模块逻辑变更）",
+    "L3": "高危变更（核心链路/账务/DB 结构变更）",
+}
+GATE_TYPES = ("manual", "conditional", "on_demand", "auto", "deploy_verify")
+GATE_LABELS: dict[str, str] = {
+    "manual": "人工审核",
+    "conditional": "条件审核",
+    "on_demand": "按需核验",
+    "auto": "自动通过",
+    "deploy_verify": "部署核验",
+}
+DEFAULT_STAGE_GATES: dict[str, str] = {
+    "G1": "manual",
+    "G2": "manual",
+    "G3": "auto",
+    "G4": "conditional",
+    "P5": "manual",
+    "P6": "manual",
+    "P7": "conditional",
+    "P8": "deploy_verify",
+    "P11": "on_demand",
+    "O1": "auto",
+    "O2": "manual",
+}
+SQL_DIFF_PATTERN = re.compile(
+    r"(?:^|/)(?:migrations?|alembic|flyway|liquibase|ddl)/|\.sql$|(?:^|/)schema\.(?:sql|prisma)$",
+    re.IGNORECASE,
+)
+BUILTIN_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "git": {
+        "description": "Git version control CLI",
+        "check_cmd": "git --version",
+        "required_env": [],
+        "hint": "Install git and ensure it is on PATH.",
+    },
+    "python": {
+        "description": "Python 3 runtime",
+        "check_cmd": "python3 --version",
+        "required_env": [],
+        "hint": "Install Python 3.9+ and ensure python3 is on PATH.",
+    },
+    "ruff": {
+        "description": "Ruff Python linter & formatter",
+        "check_cmd": "ruff --version",
+        "required_env": [],
+        "hint": "Install ruff (e.g. `uv tool install ruff` or `pip install ruff`).",
+    },
+    "gh_cli": {
+        "description": "GitHub CLI (`gh`) for CI watch and PR creation",
+        "check_cmd": "gh --version",
+        "required_env": [],
+        "hint": "Install GitHub CLI (`brew install gh`) and run `gh auth login`.",
+    },
+    "glab_cli": {
+        "description": "GitLab CLI (`glab`) for CI watch and MR creation",
+        "check_cmd": "glab --version",
+        "required_env": [],
+        "hint": "Install GitLab CLI (`brew install glab`) and run `glab auth login`.",
+    },
+    "dbx_test": {
+        "description": "Read-only test database query capability",
+        "check_cmd": "",
+        "required_env": ["TEST_DB_DSN"],
+        "hint": "Configure [capabilities.dbx_test] in profile.toml and export TEST_DB_DSN.",
+    },
+    "logs_test": {
+        "description": "Test environment log query capability",
+        "check_cmd": "",
+        "required_env": ["TEST_LOG_ENDPOINT"],
+        "hint": "Configure [capabilities.logs_test] in profile.toml and export TEST_LOG_ENDPOINT.",
+    },
+}
 
 WORKFLOW_MODES: dict[str, dict[str, Any]] = {
     "personal": {
@@ -435,6 +512,27 @@ def _parse_toml_scalar(raw: str) -> Any:
     return val
 
 
+def _strip_toml_comment(raw_line: str) -> str:
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(raw_line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+            continue
+        if ch == "#" and in_quote is None:
+            return raw_line[:idx].strip()
+    return raw_line.strip()
+
+
 def load_toml_file(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     if tomllib is not None:
@@ -444,7 +542,7 @@ def load_toml_file(path: Path) -> dict[str, Any]:
     pending_key: str | None = None
     pending_buf = ""
     for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].strip()
+        line = _strip_toml_comment(raw_line)
         if not line:
             continue
         if pending_key is not None:
@@ -936,8 +1034,451 @@ def load_profile(flow_root: Path) -> dict[str, Any]:
     for lang in langs:
         resolved_langs[lang] = load_language_preset(lang)
     data["_resolved_languages"] = resolved_langs
+
+    routing_raw = data.get("flow_routing") or {}
+    lite_levels_raw = routing_raw.get("lite_levels")
+    lite_levels = (
+        [str(x).upper() for x in lite_levels_raw] if isinstance(lite_levels_raw, list) else ["L0", "L1"]
+    )
+    data["_flow_routing"] = {
+        "default_flow": str(routing_raw.get("default_flow") or "development"),
+        "lite_flow": str(routing_raw.get("lite_flow") or "development-lite"),
+        "lite_levels": lite_levels,
+        "escalate_on_sql": bool(routing_raw.get("escalate_on_sql", True)),
+    }
     data["_profile_path"] = str(profile_path) if profile_path.exists() else ""
     return data
+
+
+# ---------------------------------------------------------------------------
+# Multi-Flow Templates, Risk Routing, 5-State Gates & Capabilities
+# ---------------------------------------------------------------------------
+
+
+def _normalize_flow_step(
+    raw_step: dict[str, Any], index: int, all_steps: list[dict[str, Any]], kind: str
+) -> dict[str, Any]:
+    step_id = str(raw_step.get("id") or f"S{index + 1}").upper()
+    base = STAGE_META.get(step_id)
+    prev_artifact = ""
+    if index > 0:
+        prev_raw = all_steps[index - 1]
+        prev_id = str(prev_raw.get("id") or f"S{index}").upper()
+        prev_base = STAGE_META.get(prev_id)
+        prev_artifact = str(
+            prev_raw.get("artifact") or (prev_base["artifact"] if prev_base else f"{prev_id.lower()}.md")
+        )
+
+    next_id = "DONE"
+    if index + 1 < len(all_steps):
+        next_raw = all_steps[index + 1]
+        next_cand = str(next_raw.get("id") or f"S{index + 2}").upper()
+        if step_id == "P8" and next_cand == "P11" and bool(next_raw.get("optional", True)):
+            next_id = "DONE"
+        else:
+            next_id = next_cand
+
+    gate = str(raw_step.get("gate") or DEFAULT_STAGE_GATES.get(step_id, "auto")).strip().lower()
+    if gate not in GATE_TYPES:
+        gate = "manual"
+    when_expr = str(raw_step.get("when") or "always").strip()
+    optional = bool(raw_step.get("optional", gate == "on_demand"))
+
+    if base:
+        allowed_next = [next_id]
+        for cand in base["allowed_next"]:
+            if cand not in allowed_next and (
+                cand == "DONE" or any(str(s.get("id", "")).upper() == cand for s in all_steps)
+            ):
+                allowed_next.append(cand)
+        return {
+            "id": step_id,
+            "name": str(raw_step.get("name") or base["name"]),
+            "track": kind,
+            "artifact": str(raw_step.get("artifact") or base["artifact"]),
+            "needs": [prev_artifact] if prev_artifact else [],
+            "next_default": next_id,
+            "allowed_next": allowed_next,
+            "gate": gate,
+            "gate_label": GATE_LABELS[gate],
+            "when": when_expr,
+            "optional": optional,
+            "requires_approval": gate in ("manual", "deploy_verify"),
+            "allow_edit_code": bool(raw_step.get("allow_edit_code", base["allow_edit_code"])),
+            "allow_release": bool(raw_step.get("allow_release", base["allow_release"])),
+            "allow_db_readonly": bool(raw_step.get("allow_db_readonly", base["allow_db_readonly"])),
+            "template_title": str(raw_step.get("template_title") or base["template_title"]),
+            "template_sections": list(raw_step.get("template_sections") or base["template_sections"]),
+            "template_hints": dict(base.get("template_hints") or {}),
+            "is_custom": False,
+        }
+
+    # Custom SOP step (e.g. S1..S4)
+    allowed_next = [next_id]
+    if index > 0:
+        prev_id = str(all_steps[index - 1].get("id") or f"S{index}").upper()
+        if prev_id not in allowed_next:
+            allowed_next.append(prev_id)
+    sections = raw_step.get("template_sections")
+    if not isinstance(sections, list) or not sections:
+        sections = ["## 执行目标与输入", "## 执行记录与客观证据", "## 核对结论与风险"]
+    return {
+        "id": step_id,
+        "name": str(raw_step.get("name") or step_id),
+        "track": kind,
+        "artifact": str(raw_step.get("artifact") or f"{step_id.lower()}.md"),
+        "needs": [prev_artifact] if prev_artifact else [],
+        "next_default": next_id,
+        "allowed_next": allowed_next,
+        "gate": gate,
+        "gate_label": GATE_LABELS[gate],
+        "when": when_expr,
+        "optional": optional,
+        "requires_approval": gate in ("manual", "deploy_verify"),
+        "allow_edit_code": bool(raw_step.get("allow_edit_code", False)),
+        "allow_release": bool(raw_step.get("allow_release", False)),
+        "allow_db_readonly": bool(raw_step.get("allow_db_readonly", True)),
+        "template_title": str(
+            raw_step.get("template_title") or f"{step_id} {raw_step.get('name') or step_id}"
+        ),
+        "template_sections": [str(s) for s in sections],
+        "template_hints": {},
+        "is_custom": True,
+    }
+
+
+def load_flow_file(path: Path, source: str = "builtin") -> dict[str, Any]:
+    data = load_toml_file(path)
+    meta = data.get("flow") or {}
+    flow_id = str(meta.get("id") or path.stem).strip()
+    kind = str(meta.get("kind") or "dev").strip().lower()
+    if kind not in ("dev", "debug", "sop"):
+        kind = "sop"
+    raw_steps = data.get("steps") or []
+    if not isinstance(raw_steps, list):
+        raw_steps = []
+    steps = [
+        _normalize_flow_step(s, idx, raw_steps, kind)
+        for idx, s in enumerate(raw_steps)
+        if isinstance(s, dict)
+    ]
+    opt_from_header = {str(s).upper() for s in (meta.get("optional_stages") or [])}
+    for st in steps:
+        if st["id"] in opt_from_header:
+            st["optional"] = True
+    requires = [str(x) for x in (meta.get("requires") or [])]
+    return {
+        "id": flow_id,
+        "name": str(meta.get("name") or flow_id),
+        "kind": kind,
+        "description": str(meta.get("description") or ""),
+        "requires": requires,
+        "optional_stages": sorted({st["id"] for st in steps if st["optional"]} | opt_from_header),
+        "steps": steps,
+        "step_map": {st["id"]: st for st in steps},
+        "step_ids": [st["id"] for st in steps],
+        "source": source,
+        "path": str(path),
+    }
+
+
+def load_available_flows(flow_root: Path) -> dict[str, dict[str, Any]]:
+    flows: dict[str, dict[str, Any]] = {}
+    if FLOWS_DIR.exists():
+        for toml_path in sorted(FLOWS_DIR.glob("*.toml")):
+            fdef = load_flow_file(toml_path, source="builtin")
+            flows[fdef["id"]] = fdef
+    custom_dir = flow_root / "flows"
+    if custom_dir.exists():
+        for toml_path in sorted(custom_dir.glob("*.toml")):
+            fdef = load_flow_file(toml_path, source="project")
+            flows[fdef["id"]] = fdef
+    return flows
+
+
+def detect_diff_touches_sql(repo_dir: Path, base_branch: str = "main") -> tuple[bool, list[str]]:
+    changed: set[str] = set()
+    if repo_dir.exists():
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                for line in proc.stdout.splitlines():
+                    if len(line) >= 4:
+                        path_part = line[3:].strip().strip('"')
+                        if " -> " in path_part:
+                            path_part = path_part.split(" -> ", 1)[1].strip().strip('"')
+                        if path_part:
+                            changed.add(path_part)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+        rc_df, out_df, _ = run_subprocess(
+            ["git", "-c", "core.quotepath=false", "diff", "--name-only", f"{base_branch}...HEAD"],
+            cwd=repo_dir,
+            timeout=10,
+        )
+        if rc_df == 0 and out_df:
+            for line in out_df.splitlines():
+                if line.strip():
+                    changed.add(line.strip())
+    matched = sorted(p for p in changed if SQL_DIFF_PATTERN.search(p))
+    return bool(matched), matched
+
+
+def evaluate_when_condition(when_expr: str, repo_dir: Path, base_branch: str = "main") -> tuple[bool, str]:
+    expr = (when_expr or "always").strip().lower()
+    if expr in ("", "always"):
+        return True, "always active"
+    if expr == "never":
+        return False, "disabled (when=never)"
+    if expr == "diff_touches_sql":
+        touched, files = detect_diff_touches_sql(repo_dir, base_branch)
+        if touched:
+            return True, f"SQL/migration files changed: {', '.join(files[:5])}"
+        return False, "no SQL/migration files detected in diff"
+    return True, f"condition `{when_expr}` defaulted to active"
+
+
+def select_flow_for_risk(
+    flow_root: Path,
+    profile: dict[str, Any],
+    *,
+    explicit_flow: str | None = None,
+    risk_level: str | None = None,
+    track: str = "dev",
+    worktree: Path | None = None,
+) -> dict[str, Any]:
+    flows = load_available_flows(flow_root)
+    routing = profile.get("_flow_routing", {})
+    default_flow = str(routing.get("default_flow") or "development")
+    lite_flow = str(routing.get("lite_flow") or "development-lite")
+    lite_levels = [str(x).upper() for x in (routing.get("lite_levels") or ["L0", "L1"])]
+    escalate_on_sql = bool(routing.get("escalate_on_sql", True))
+    base_branch = str(profile.get("project", {}).get("base_branch") or "main")
+    repo_dir = worktree or flow_root.parent
+
+    if explicit_flow:
+        if explicit_flow not in flows:
+            raise LookupError(f"Unknown flow `{explicit_flow}`. Available flows: {', '.join(sorted(flows))}")
+        chosen = flows[explicit_flow]
+        return {
+            "flow": chosen,
+            "flow_id": chosen["id"],
+            "risk_level": (risk_level or "").upper(),
+            "reason": f"explicit --flow {chosen['id']}",
+            "escalated": False,
+            "sql_files": [],
+            "flow_strict": True,
+        }
+
+    if track == "debug":
+        chosen = flows.get("debug")
+        return {
+            "flow": chosen,
+            "flow_id": "debug",
+            "risk_level": (risk_level or "").upper(),
+            "reason": "debug track",
+            "escalated": False,
+            "sql_files": [],
+            "flow_strict": False,
+        }
+
+    if risk_level:
+        lvl = risk_level.upper()
+        if lvl not in RISK_LEVELS:
+            raise ValueError(f"Invalid risk level `{risk_level}` (expected one of {', '.join(RISK_LEVELS)})")
+        touches_sql, sql_files = (
+            detect_diff_touches_sql(repo_dir, base_branch) if escalate_on_sql else (False, [])
+        )
+        if lvl in lite_levels and not touches_sql:
+            fid = (
+                lite_flow
+                if lite_flow in flows
+                else (default_flow if default_flow in flows else next(iter(flows)))
+            )
+            return {
+                "flow": flows[fid],
+                "flow_id": fid,
+                "risk_level": lvl,
+                "reason": f"risk {lvl} routed to lite flow `{fid}`",
+                "escalated": False,
+                "sql_files": [],
+                "flow_strict": True,
+            }
+        fid = default_flow if default_flow in flows else next(iter(flows))
+        escalated = lvl in lite_levels and touches_sql
+        reason = (
+            f"risk {lvl} escalated to `{fid}` because diff touches SQL/migrations ({', '.join(sql_files[:3])})"
+            if escalated
+            else f"risk {lvl} routed to standard flow `{fid}`"
+        )
+        return {
+            "flow": flows[fid],
+            "flow_id": fid,
+            "risk_level": lvl,
+            "reason": reason,
+            "escalated": escalated,
+            "sql_files": sql_files,
+            "flow_strict": True,
+        }
+
+    mode = str(profile.get("_workflow", {}).get("mode") or "enterprise")
+    fallback_id = lite_flow if mode == "personal" and lite_flow in flows else default_flow
+    chosen = flows.get(fallback_id)
+    return {
+        "flow": chosen,
+        "flow_id": fallback_id if chosen else "development",
+        "risk_level": "",
+        "reason": f"default for mode `{mode}`",
+        "escalated": False,
+        "sql_files": [],
+        "flow_strict": False,
+    }
+
+
+def resolve_run_flow(flow_root: Path, run_meta: dict[str, Any]) -> dict[str, Any] | None:
+    flow_id = str(run_meta.get("flow") or "").strip()
+    if not flow_id:
+        return None
+    return load_available_flows(flow_root).get(flow_id)
+
+
+def resolve_step_spec(
+    stage: str,
+    run_meta: dict[str, Any],
+    profile: dict[str, Any],
+    flow_def: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    st_upper = stage.upper()
+    flow_strict = bool(run_meta.get("flow_strict")) or (
+        flow_def is not None and flow_def.get("kind") == "sop"
+    )
+    if flow_def and st_upper in flow_def.get("step_map", {}):
+        fstep = dict(flow_def["step_map"][st_upper])
+        if not flow_strict and st_upper in STAGE_META:
+            # Legacy non-strict run: preserve STAGE_META navigation/approval & default non-conditional gate
+            base = dict(STAGE_META[st_upper])
+            gate = DEFAULT_STAGE_GATES.get(st_upper, "manual" if base["requires_approval"] else "auto")
+            base["id"] = st_upper
+            base["gate"] = gate
+            base["gate_label"] = GATE_LABELS[gate]
+            base["when"] = "always"
+            base["optional"] = is_stage_optional(st_upper, profile)
+            base["is_custom"] = False
+            return base
+        return fstep
+    if st_upper in STAGE_META:
+        base = dict(STAGE_META[st_upper])
+        gate = DEFAULT_STAGE_GATES.get(st_upper, "manual" if base["requires_approval"] else "auto")
+        base["id"] = st_upper
+        base["gate"] = gate
+        base["gate_label"] = GATE_LABELS[gate]
+        base["when"] = "always"
+        base["optional"] = is_stage_optional(st_upper, profile)
+        base["is_custom"] = False
+        return base
+    return None
+
+
+def step_requires_approval(
+    stage: str,
+    step_spec: dict[str, Any],
+    run_meta: dict[str, Any],
+    profile: dict[str, Any],
+) -> bool:
+    flow_strict = bool(run_meta.get("flow_strict")) or bool(step_spec.get("is_custom"))
+    if not flow_strict:
+        return stage_requires_approval(stage, profile)
+    gate = str(step_spec.get("gate") or "auto")
+    if gate in ("manual", "deploy_verify"):
+        return True
+    if gate == "conditional":
+        return str(run_meta.get("risk_level") or "").upper() == "L3"
+    return False
+
+
+def evaluate_capabilities(
+    flow_root: Path,
+    profile: dict[str, Any],
+    *,
+    flow_id: str | None = None,
+) -> dict[str, Any]:
+    merged: dict[str, dict[str, Any]] = {k: dict(v) for k, v in BUILTIN_CAPABILITIES.items()}
+    proj_caps = profile.get("capabilities") or {}
+    if isinstance(proj_caps, dict):
+        for cid, cfg in proj_caps.items():
+            if not isinstance(cfg, dict):
+                continue
+            base = dict(merged.get(cid, {}))
+            base.update(cfg)
+            merged[cid] = base
+
+    required_ids: list[str] = []
+    if flow_id:
+        flows = load_available_flows(flow_root)
+        if flow_id not in flows:
+            raise LookupError(f"Unknown flow `{flow_id}`. Available flows: {', '.join(sorted(flows))}")
+        required_ids.extend(flows[flow_id].get("requires") or [])
+    else:
+        if "git" not in required_ids:
+            required_ids.append("git")
+        if isinstance(proj_caps, dict):
+            for cid in proj_caps:
+                if cid not in required_ids:
+                    required_ids.append(cid)
+
+    checks: list[dict[str, Any]] = []
+    all_ok = True
+    for cid in required_ids:
+        configured = cid in merged
+        cfg = merged.get(
+            cid,
+            {
+                "description": f"Undefined capability `{cid}`",
+                "check_cmd": "",
+                "required_env": [],
+                "hint": f"Define [capabilities.{cid}] in profile.toml.",
+            },
+        )
+        check_cmd = str(cfg.get("check_cmd") or "").strip()
+        cmd_ok: bool | None = None
+        cmd_binary = ""
+        if check_cmd:
+            try:
+                parts = shlex.split(check_cmd)
+                cmd_binary = parts[0] if parts else ""
+                cmd_ok = bool(cmd_binary and shutil.which(cmd_binary))
+            except ValueError:
+                cmd_binary = check_cmd
+                cmd_ok = False
+
+        req_envs = [str(e) for e in (cfg.get("required_env") or [])]
+        env_checks = [
+            {"name": name, "present": bool((os.environ.get(name) or "").strip())} for name in req_envs
+        ]
+        cap_ok = configured and (cmd_ok is not False) and all(item["present"] for item in env_checks)
+        if not cap_ok:
+            all_ok = False
+        checks.append(
+            {
+                "id": cid,
+                "description": str(cfg.get("description") or cid),
+                "configured": configured,
+                "ok": cap_ok,
+                "check_cmd": check_cmd,
+                "cmd_binary": cmd_binary,
+                "cmd_ok": cmd_ok,
+                "env_checks": env_checks,
+                "hint": str(cfg.get("hint") or ""),
+            }
+        )
+    return {"ok": all_ok, "flow": flow_id or "", "capabilities": checks}
 
 
 def is_stage_optional(stage: str, profile: dict[str, Any]) -> bool:
@@ -1064,8 +1605,9 @@ def scaffold_stage_artifact(
     run_meta: dict[str, Any],
     stage: str,
     extra_links: list[str] | None = None,
+    step_spec: dict[str, Any] | None = None,
 ) -> Path:
-    spec = STAGE_META[stage]
+    spec = step_spec or STAGE_META[stage]
     art_path = run_dir / spec["artifact"]
     if art_path.exists():
         return art_path
@@ -1303,11 +1845,36 @@ def evaluate_stage_gate(
     stage: str,
     profile: dict[str, Any],
     run_cmd: bool = False,
+    flow_def: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if stage not in STAGE_META:
+    spec = resolve_step_spec(stage, run_meta, profile, flow_def=flow_def)
+    if spec is None:
         return {"ok": False, "stage": stage, "errors": [f"Unknown stage: {stage}"], "warnings": []}
 
-    spec = STAGE_META[stage]
+    gate_type = str(spec.get("gate") or "auto")
+    when_expr = str(spec.get("when") or "always")
+    worktree = Path(run_meta.get("worktree") or Path.cwd())
+    base_branch = str(run_meta.get("base_branch") or profile.get("project", {}).get("base_branch") or "main")
+    when_active, when_reason = evaluate_when_condition(when_expr, worktree, base_branch)
+
+    flow_strict = bool(run_meta.get("flow_strict")) or bool(spec.get("is_custom"))
+    if flow_strict and gate_type == "on_demand" and not when_active:
+        return {
+            "ok": True,
+            "stage": stage,
+            "optional": True,
+            "gate": gate_type,
+            "gate_label": GATE_LABELS[gate_type],
+            "when": when_expr,
+            "triggered": False,
+            "when_reason": when_reason,
+            "artifact": spec["artifact"],
+            "errors": [],
+            "warnings": [],
+            "ac_traceability": None,
+            "commands": [],
+        }
+
     errors: list[str] = []
     warnings: list[str] = []
     cmd_results: list[dict[str, Any]] = []
@@ -1315,9 +1882,17 @@ def evaluate_stage_gate(
 
     # 1. Check prior required artifacts exist (ignore artifacts belonging to explicitly skipped optional stages)
     artifact_to_stage = {m["artifact"]: st for st, m in STAGE_META.items()}
+    if flow_def:
+        for fst in flow_def.get("steps", []):
+            artifact_to_stage[fst["artifact"]] = fst["id"]
     for need in spec["needs"]:
         owner_stage = artifact_to_stage.get(need, "")
-        if owner_stage in skipped and is_stage_optional(owner_stage, profile):
+        owner_optional = (
+            owner_stage in (flow_def.get("optional_stages") or [])
+            if (flow_def and bool(run_meta.get("flow_strict")))
+            else is_stage_optional(owner_stage, profile)
+        )
+        if owner_stage in skipped and owner_optional:
             continue
         if not (run_dir / need).exists():
             errors.append(f"Missing prerequisite artifact: {need}")
@@ -1382,7 +1957,12 @@ def evaluate_stage_gate(
     return {
         "ok": len(errors) == 0,
         "stage": stage,
-        "optional": is_stage_optional(stage, profile),
+        "optional": bool(spec.get("optional", is_stage_optional(stage, profile))),
+        "gate": gate_type,
+        "gate_label": GATE_LABELS[gate_type],
+        "when": when_expr,
+        "triggered": when_active,
+        "when_reason": when_reason,
         "artifact": art_name,
         "errors": errors,
         "warnings": warnings,
@@ -1536,8 +2116,29 @@ def cmd_start(args: argparse.Namespace) -> int:
 
     worktree = Path(args.worktree).resolve() if args.worktree else Path.cwd().resolve()
     git_info = detect_git_info(worktree)
-    track = args.track
-    first_stage = "G1" if track == "dev" else "O1"
+    try:
+        routing = select_flow_for_risk(
+            flow_root,
+            profile,
+            explicit_flow=getattr(args, "flow", None),
+            risk_level=getattr(args, "risk", None),
+            track=args.track,
+            worktree=worktree,
+        )
+    except (LookupError, ValueError) as exc:
+        return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+
+    flow_def = routing["flow"]
+    flow_id = str(routing["flow_id"])
+    flow_kind = str(flow_def["kind"]) if flow_def else args.track
+    track = flow_kind if flow_kind in ("dev", "debug", "sop") else args.track
+    if flow_def and flow_def.get("steps"):
+        first_step = flow_def["steps"][0]
+        first_stage = str(first_step["id"])
+    else:
+        first_stage = "G1" if track == "dev" else "O1"
+        first_step = None
+
     slug = slugify(args.slug)
     run_id = f"{today_str()}-{slug}"
 
@@ -1560,6 +2161,10 @@ def cmd_start(args: argparse.Namespace) -> int:
         "run_id": run_id,
         "title": title,
         "track": track,
+        "flow": flow_id,
+        "flow_kind": flow_kind,
+        "flow_strict": bool(routing["flow_strict"]),
+        "risk_level": str(routing["risk_level"]),
         "mode": mode,
         "provider": provider,
         "stage": first_stage,
@@ -1580,17 +2185,20 @@ def cmd_start(args: argparse.Namespace) -> int:
         "created_at": today_str(),
         "updated_at": today_str(),
         "updated_at_iso": now_iso(),
-        "tags": ["okf-flow", track, mode],
+        "tags": ["okf-flow", track, mode, flow_id],
     }
 
-    art_path = scaffold_stage_artifact(rdir, meta, first_stage)
+    step_spec = resolve_step_spec(first_stage, meta, profile, flow_def=flow_def)
+    art_path = scaffold_stage_artifact(rdir, meta, first_stage, step_spec=step_spec)
+    risk_suffix = f" | **Risk**: `{meta['risk_level']}`" if meta["risk_level"] else ""
     body = (
         f"# Run Ledger: {title}\n\n"
-        f"- **Track / Mode**: `{track}` / `{mode}` | **Provider**: `{provider}` | **Stack**: `{meta['stack']}`\n"
-        f"- **Languages**: `{', '.join(meta['languages'])}` | **Branch**: `{meta['branch']}` -> `{base_branch}`\n"
+        f"- **Flow / Track / Mode**: `{flow_id}` ({flow_kind}) / `{track}` / `{mode}`{risk_suffix}\n"
+        f"- **Provider / Stack**: `{provider}` / `{meta['stack']}` | **Languages**: `{', '.join(meta['languages'])}`\n"
+        f"- **Branch**: `{meta['branch']}` -> `{base_branch}`\n"
         f"- **Current Artifact**: [[runs/{run_id}/{art_path.stem}|{art_path.name}]]\n\n"
         f"## Stage Transition Log\n\n"
-        f"- `{now_iso()}` Started `{track}` ({mode}) run at stage `{first_stage}`.\n"
+        f"- `{now_iso()}` Started `{flow_id}` (`{track}`/{mode}) run at stage `{first_stage}` ({routing['reason']}).\n"
     )
     (rdir / "run.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
     update_root_index(flow_root)
@@ -1600,6 +2208,11 @@ def cmd_start(args: argparse.Namespace) -> int:
         {
             "ok": True,
             "run_id": run_id,
+            "flow": flow_id,
+            "flow_kind": flow_kind,
+            "risk_level": meta["risk_level"],
+            "routing_reason": routing["reason"],
+            "escalated": routing["escalated"],
             "track": track,
             "mode": mode,
             "provider": provider,
@@ -1623,6 +2236,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "run_id": r.get("run_id"),
                 "title": r.get("title"),
                 "track": r.get("track"),
+                "flow": r.get("flow", ""),
+                "risk_level": r.get("risk_level", ""),
                 "mode": r.get("mode"),
                 "provider": r.get("provider"),
                 "stage": r.get("stage"),
@@ -1649,6 +2264,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             "run_id": meta.get("run_id"),
             "title": meta.get("title"),
             "track": meta.get("track"),
+            "flow": meta.get("flow", ""),
+            "risk_level": meta.get("risk_level", ""),
             "mode": meta.get("mode", "enterprise"),
             "provider": meta.get("provider", "github"),
             "stage": meta.get("stage"),
@@ -1693,12 +2310,16 @@ def cmd_next(args: argparse.Namespace) -> int:
             code=0,
         )
 
-    spec = STAGE_META[stage]
+    flow_def = resolve_run_flow(flow_root, meta)
+    spec = resolve_step_spec(stage, meta, profile, flow_def=flow_def)
+    if spec is None:
+        return emit({"ok": False, "error": f"Unknown stage: {stage}"}, args.json, code=2)
+
     playbook_path = STAGES_DIR / f"{stage}.md"
     playbook_text = playbook_path.read_text(encoding="utf-8") if playbook_path.exists() else ""
-    gate = evaluate_stage_gate(run_dir, meta, stage, profile, run_cmd=False)
-    optional_now = is_stage_optional(stage, profile)
-    req_approval = stage_requires_approval(stage, profile)
+    gate = evaluate_stage_gate(run_dir, meta, stage, profile, run_cmd=False, flow_def=flow_def)
+    optional_now = bool(spec.get("optional", is_stage_optional(stage, profile)))
+    req_approval = step_requires_approval(stage, spec, meta, profile)
 
     lang_brief: dict[str, Any] = {}
     for lang, preset in profile.get("_resolved_languages", {}).items():
@@ -1707,19 +2328,30 @@ def cmd_next(args: argparse.Namespace) -> int:
         elif stage == "P5":
             lang_brief[lang] = {"review_checklist": preset.get("review", {}).get("checklist", [])}
 
+    next_req = (
+        spec["next_default"]
+        if bool(meta.get("flow_strict")) or spec.get("is_custom")
+        else next_non_skipped_stage(stage, profile, auto_skip_optional=True)
+    )
     payload = {
         "ok": True,
         "run_id": meta.get("run_id"),
+        "flow": meta.get("flow") or "",
+        "risk_level": meta.get("risk_level") or "",
         "mode": profile["_workflow"]["mode"],
         "provider": profile["release"]["provider"],
         "stage": stage,
         "stage_name": spec["name"],
         "stage_policy": "optional" if optional_now else "required",
+        "gate": spec.get("gate", "auto"),
+        "gate_label": spec.get("gate_label", ""),
+        "when": spec.get("when", "always"),
+        "triggered": gate.get("triggered", True),
         "track": meta.get("track"),
         "artifact_path": str(run_dir / spec["artifact"]),
         "needs": spec["needs"],
         "next_default": spec["next_default"],
-        "next_required": next_non_skipped_stage(stage, profile, auto_skip_optional=True),
+        "next_required": next_req,
         "allowed_next": spec["allowed_next"],
         "requires_approval_to_advance": req_approval,
         "guardrails": {
@@ -1735,9 +2367,11 @@ def cmd_next(args: argparse.Namespace) -> int:
     if args.json:
         return emit(payload, True, code=0)
 
+    flow_tag = f" | Flow: {payload['flow']}" if payload["flow"] else ""
+    risk_tag = f" ({payload['risk_level']})" if payload["risk_level"] else ""
     print(
-        f"=== okf-flow | Run: {meta.get('run_id')} | Mode: {payload['mode']} ({payload['provider']}) | "
-        f"Stage: {stage} ({spec['name']}, {payload['stage_policy'].upper()}) ==="
+        f"=== okf-flow | Run: {meta.get('run_id')}{flow_tag}{risk_tag} | Mode: {payload['mode']} ({payload['provider']}) | "
+        f"Stage: {stage} ({spec['name']}, {payload['gate_label']}/{payload['stage_policy'].upper()}) ==="
     )
     print(f"Artifact : {payload['artifact_path']}")
     print(
@@ -1769,7 +2403,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         return emit({"ok": False, "error": str(exc)}, args.json, code=2)
 
     stage = args.stage or str(meta.get("stage", ""))
-    result = evaluate_stage_gate(run_dir, meta, stage, profile, run_cmd=args.run_cmd)
+    flow_def = resolve_run_flow(flow_root, meta)
+    result = evaluate_stage_gate(run_dir, meta, stage, profile, run_cmd=args.run_cmd, flow_def=flow_def)
     return emit(result, args.json, code=0 if result["ok"] else 1)
 
 
@@ -1802,12 +2437,29 @@ def cmd_advance(args: argparse.Namespace) -> int:
             code=1,
         )
 
-    spec = STAGE_META[current]
+    flow_def = resolve_run_flow(flow_root, meta)
+    spec = resolve_step_spec(current, meta, profile, flow_def=flow_def)
+    if spec is None:
+        return emit({"ok": False, "error": f"Unknown stage: {current}"}, args.json, code=2)
+
+    flow_strict = bool(meta.get("flow_strict")) or bool(spec.get("is_custom"))
     skipped_now: list[str] = []
+    worktree = Path(meta.get("worktree") or Path.cwd())
+    base_branch = str(meta.get("base_branch") or profile.get("project", {}).get("base_branch") or "main")
+
+    def _is_step_optional(st_id: str) -> bool:
+        if flow_strict and flow_def:
+            st_cfg = flow_def.get("step_map", {}).get(st_id)
+            return bool(st_cfg and st_cfg.get("optional"))
+        return is_stage_optional(st_id, profile)
+
+    def _next_in_sequence(st_id: str) -> str:
+        st_spec = resolve_step_spec(st_id, meta, profile, flow_def=flow_def)
+        return str(st_spec["next_default"]).upper() if st_spec else "DONE"
 
     # Case A: explicitly skipping the CURRENT stage (allowed ONLY if optional!)
     if args.skip:
-        if not is_stage_optional(current, profile):
+        if not _is_step_optional(current):
             return emit(
                 {
                     "ok": False,
@@ -1817,16 +2469,20 @@ def cmd_advance(args: argparse.Namespace) -> int:
                 args.json,
                 code=1,
             )
-        target = (
-            args.to or next_non_skipped_stage(current, profile, auto_skip_optional=args.auto_skip_optional)
-        ).upper()
+        if args.to:
+            target = args.to.upper()
+        elif flow_strict:
+            target = _next_in_sequence(current)
+        else:
+            target = next_non_skipped_stage(
+                current, profile, auto_skip_optional=args.auto_skip_optional
+            ).upper()
         skipped_now.append(current)
     else:
         if args.to:
             target = args.to.upper()
-        elif args.auto_skip_optional:
+        elif args.auto_skip_optional and not flow_strict:
             target = next_non_skipped_stage(current, profile, auto_skip_optional=True)
-            # Record any intermediate optional stages skipped along the way
             cursor = str(spec["next_default"])
             while cursor != target and cursor != "DONE":
                 if is_stage_optional(cursor, profile):
@@ -1835,18 +2491,38 @@ def cmd_advance(args: argparse.Namespace) -> int:
         else:
             target = str(spec["next_default"]).upper()
 
+    # In strict flow mode, automatically hop over subsequent `on_demand` steps whose `when` condition is inactive
+    if flow_strict and not args.to and target != "DONE":
+        while target != "DONE":
+            t_spec = resolve_step_spec(target, meta, profile, flow_def=flow_def)
+            if not t_spec or t_spec.get("gate") != "on_demand":
+                break
+            when_active, _ = evaluate_when_condition(
+                str(t_spec.get("when") or "always"), worktree, base_branch
+            )
+            if when_active:
+                break
+            if target not in skipped_now:
+                skipped_now.append(target)
+            target = str(t_spec["next_default"]).upper()
+
     # Validate target stage
     valid_targets = set(spec["allowed_next"])
+    if skipped_now and target != "DONE":
+        valid_targets.add(target)
+    if skipped_now and target == "DONE":
+        valid_targets.add("DONE")
     # Allow jumping over contiguous optional stages in dev track
     if (
         target != "DONE"
         and target not in valid_targets
         and spec["track"] == "dev"
         and target in DEV_STAGES
+        and current in DEV_STAGES
         and DEV_STAGES.index(target) > DEV_STAGES.index(current)
     ):
         inter = DEV_STAGES[DEV_STAGES.index(current) + 1 : DEV_STAGES.index(target)]
-        if all(is_stage_optional(s, profile) for s in inter):
+        if all(_is_step_optional(s) for s in inter):
             skipped_now.extend(s for s in inter if s not in skipped_now)
             valid_targets.add(target)
 
@@ -1860,13 +2536,29 @@ def cmd_advance(args: argparse.Namespace) -> int:
             code=1,
         )
 
-    is_rework = target in ("G1", "G2", "G3") and current in ("G2", "G3", "G4", "P5", "P6", "P7")
+    is_rework = (target in ("G1", "G2", "G3") and current in ("G2", "G3", "G4", "P5", "P6", "P7")) or (
+        bool(spec.get("is_custom"))
+        and flow_def is not None
+        and target in flow_def.get("step_ids", [])
+        and flow_def["step_ids"].index(target) < flow_def["step_ids"].index(current)
+    )
+    gate_result: dict[str, Any] | None = None
     if not is_rework and not args.skip:
-        gate = evaluate_stage_gate(run_dir, meta, current, profile, run_cmd=args.run_cmd)
-        if not gate["ok"]:
-            return emit({"ok": False, "blocked_at": current, "errors": gate["errors"]}, args.json, code=1)
+        gate_result = evaluate_stage_gate(
+            run_dir, meta, current, profile, run_cmd=args.run_cmd, flow_def=flow_def
+        )
+        if not gate_result["ok"]:
+            return emit(
+                {"ok": False, "blocked_at": current, "errors": gate_result["errors"]}, args.json, code=1
+            )
 
-    req_approval = stage_requires_approval(current, profile)
+    req_approval = step_requires_approval(current, spec, meta, profile)
+    if (
+        gate_result is not None
+        and gate_result.get("gate") == "on_demand"
+        and not gate_result.get("triggered", True)
+    ):
+        req_approval = False
     if req_approval and not is_rework and not args.skip and not args.approved:
         return emit(
             {
@@ -1890,7 +2582,8 @@ def cmd_advance(args: argparse.Namespace) -> int:
         meta["run_status"] = "completed"
         meta["status"] = "stable"
     else:
-        art = scaffold_stage_artifact(run_dir, meta, target)
+        next_spec = resolve_step_spec(target, meta, profile, flow_def=flow_def)
+        art = scaffold_stage_artifact(run_dir, meta, target, step_spec=next_spec)
         next_artifact = str(art)
 
     tag_str = " (rework)" if is_rework else (f" (skipped: {', '.join(skipped_now)})" if skipped_now else "")
@@ -1936,7 +2629,12 @@ def cmd_promote(args: argparse.Namespace) -> int:
         extra_links.append(f"[[runs/{run_id}/o2-conclusion|O2 Conclusion]]")
 
     prev_stage = meta.get("stage")
+    profile = load_profile(flow_root)
+    dev_routing = select_flow_for_risk(flow_root, profile, track="dev")
     meta["track"] = "dev"
+    meta["flow"] = dev_routing["flow_id"]
+    meta["flow_kind"] = "dev"
+    meta["flow_strict"] = False
     meta["stage"] = "G1"
     meta["run_status"] = "active"
     meta["status"] = "draft"
@@ -1982,7 +2680,10 @@ def cmd_guard(args: argparse.Namespace) -> int:
         try:
             _, meta, _ = resolve_run(flow_root, args.run)
             stage = str(meta.get("stage", ""))
-            if stage in STAGE_META and not STAGE_META[stage]["allow_db_readonly"]:
+            profile = load_profile(flow_root)
+            flow_def = resolve_run_flow(flow_root, meta)
+            spec = resolve_step_spec(stage, meta, profile, flow_def=flow_def)
+            if spec is not None and not spec["allow_db_readonly"]:
                 return emit(
                     {
                         "ok": False,
@@ -2056,14 +2757,15 @@ def cmd_guard(args: argparse.Namespace) -> int:
         return emit({"ok": False, "allowed": False, "error": str(exc)}, args.json, code=2)
 
     stage = str(meta.get("stage", ""))
-    if stage not in STAGE_META:
+    profile = load_profile(flow_root)
+    flow_def = resolve_run_flow(flow_root, meta)
+    spec = resolve_step_spec(stage, meta, profile, flow_def=flow_def)
+    if spec is None:
         return emit(
             {"ok": False, "allowed": False, "stage": stage, "reason": "Run is not in an active stage."},
             args.json,
             code=1,
         )
-
-    spec = STAGE_META[stage]
     if action == "edit_code":
         allowed = bool(spec["allow_edit_code"])
         reason = (
@@ -2115,6 +2817,10 @@ def cmd_hook_eval(args: argparse.Namespace) -> int:
         # No active okf-flow run in this workspace -> do not interfere
         return 0
 
+    profile = load_profile(flow_root)
+    flow_def = resolve_run_flow(flow_root, meta)
+    step_spec = resolve_step_spec(stage, meta, profile, flow_def=flow_def)
+
     if event == "PreToolUse":
         tool_name = str(payload.get("tool_name") or "")
         tool_input = payload.get("tool_input") or {}
@@ -2123,15 +2829,15 @@ def cmd_hook_eval(args: argparse.Namespace) -> int:
             # Always allow editing okf-flow ledger artifacts themselves
             if ".okf-flow" in target_path or str(run_dir) in target_path:
                 return 0
-            if stage in STAGE_META and not STAGE_META[stage]["allow_edit_code"]:
+            if step_spec is not None and not step_spec["allow_edit_code"]:
                 print(
-                    f"[okf-flow hook] Blocked `{tool_name}` on `{target_path}`: code edits are forbidden in stage {stage} ({STAGE_META[stage]['name']}).",
+                    f"[okf-flow hook] Blocked `{tool_name}` on `{target_path}`: code edits are forbidden in stage {stage} ({step_spec['name']}).",
                     file=sys.stderr,
                 )
                 return 2
         if tool_name == "Bash":
             command = str(tool_input.get("command") or "")
-            git_cfg = load_profile(flow_root).get("git", {})
+            git_cfg = profile.get("git", {})
             ok, _, reason = validate_bash_command(command, stage=stage, git_cfg=git_cfg)
             if not ok:
                 print(f"[okf-flow hook] {reason}", file=sys.stderr)
@@ -2139,10 +2845,9 @@ def cmd_hook_eval(args: argparse.Namespace) -> int:
         return 0
 
     if event == "Stop":
-        profile = load_profile(flow_root)
         # Only block on Stop during verification/review/release stages if gate fails
-        if stage in ("G4", "P5", "P7", "P8"):
-            gate = evaluate_stage_gate(run_dir, meta, stage, profile, run_cmd=False)
+        if stage in ("G4", "P5", "P7", "P8") or (step_spec is not None and step_spec.get("is_custom")):
+            gate = evaluate_stage_gate(run_dir, meta, stage, profile, run_cmd=False, flow_def=flow_def)
             if not gate["ok"]:
                 print(
                     f"[okf-flow Stop Gate] Stage {stage} incomplete:\n- " + "\n- ".join(gate["errors"]),
@@ -3331,8 +4036,7 @@ def collect_board_data(
                     summary["readonly"] += 1
                 if is_updated_today:
                     summary["updated_today"] += 1
-                if stage in stage_counts:
-                    stage_counts[stage] += 1
+                stage_counts[stage] = stage_counts.get(stage, 0) + 1
             summary["total"] += 1
 
             tag_val = str(meta.get("tag") or "")
@@ -3344,6 +4048,19 @@ def collect_board_data(
             elif tag_val:
                 release_badge = "仅测试已发布"
 
+            flow_def = resolve_run_flow(resolved, meta)
+            step_spec = resolve_step_spec(stage, meta, profile, flow_def=flow_def)
+            stage_name = (
+                str(step_spec["name"]) if step_spec else str(STAGE_META.get(stage, {}).get("name", stage))
+            )
+            gate_type = (
+                str(step_spec.get("gate") or DEFAULT_STAGE_GATES.get(stage, "auto")) if step_spec else "auto"
+            )
+            gate_label = GATE_LABELS.get(gate_type, gate_type)
+            flow_id = str(meta.get("flow") or ("debug" if track == "debug" else "development"))
+            flow_kind = str(meta.get("flow_kind") or (flow_def["kind"] if flow_def else track))
+            risk_level = str(meta.get("risk_level") or "")
+
             artifacts = sorted(p.name for p in rdir.glob("*.md") if p.name != "run.md")
             cards.append(
                 {
@@ -3353,10 +4070,15 @@ def collect_board_data(
                     "flow_root": key,
                     "repo_dir": repo_dir,
                     "track": track,
+                    "flow": flow_id,
+                    "flow_kind": flow_kind,
+                    "risk_level": risk_level,
                     "mode": str(meta.get("mode") or wf_cfg.get("mode") or "enterprise"),
                     "provider": str(meta.get("provider") or rel_cfg.get("provider") or "github"),
                     "stage": stage,
-                    "stage_name": str(STAGE_META.get(stage, {}).get("name", stage)),
+                    "stage_name": stage_name,
+                    "gate_type": gate_type,
+                    "gate_label": gate_label,
                     "run_status": rstatus,
                     "branch": str(meta.get("branch") or "HEAD"),
                     "base_branch": str(meta.get("base_branch") or proj_cfg.get("base_branch") or "main"),
@@ -3436,15 +4158,23 @@ def render_board_terminal(board: dict[str, Any]) -> str:
     by_stage: dict[str, list[dict[str, Any]]] = {}
     for card in cards:
         by_stage.setdefault(card["stage"], []).append(card)
+        if card["stage"] not in order:
+            order.append(card["stage"])
 
     for st in order:
         group = by_stage.get(st)
         if not group:
             continue
-        st_name = STAGE_META.get(st, {}).get("name", st)
+        st_name = group[0].get("stage_name") or STAGE_META.get(st, {}).get("name", st)
         lines.append(f"[{st} {st_name}] ({len(group)})")
         for c in group:
             flags = []
+            if c.get("risk_level"):
+                flags.append(c["risk_level"])
+            if c.get("flow") and c["flow"] not in ("development", "debug"):
+                flags.append(c["flow"])
+            if c.get("gate_label"):
+                flags.append(c["gate_label"])
             if c["run_status"] != "active":
                 flags.append(c["run_status"].upper())
             else:
@@ -3466,14 +4196,25 @@ def render_board_html(board: dict[str, Any]) -> str:
     safe_json = json.dumps(board, ensure_ascii=False).replace("</", "<\\/")
     generated_at = html.escape(str(board.get("generated_at", "")))
     cli_path_escaped = html.escape(str(Path(__file__).resolve()))
+    groups = [
+        {"id": "gate", "label": "门禁 G1–G4 (项目 .GATE)", "stages": ["G1", "G2", "G3", "G4"]},
+        {"id": "delivery", "label": "交付 P5–P11", "stages": ["P5", "P6", "P7", "P8", "P11"]},
+        {"id": "debug", "label": "只读排查 O1–O2", "stages": ["O1", "O2"]},
+    ]
+    names = {k: v["name"] for k, v in STAGE_META.items()}
+    sop_stages: list[str] = []
+    for card in board.get("cards", []):
+        st = str(card.get("stage") or "")
+        if st and st not in names and st != "DONE":
+            names[st] = str(card.get("stage_name") or st)
+            if st not in sop_stages:
+                sop_stages.append(st)
+    if sop_stages:
+        groups.append({"id": "sop", "label": "专项 SOP", "stages": sop_stages})
     stage_meta_json = json.dumps(
         {
-            "groups": [
-                {"id": "gate", "label": "门禁 G1–G4 (项目 .GATE)", "stages": ["G1", "G2", "G3", "G4"]},
-                {"id": "delivery", "label": "交付 P5–P11", "stages": ["P5", "P6", "P7", "P8", "P11"]},
-                {"id": "debug", "label": "只读排查 O1–O2", "stages": ["O1", "O2"]},
-            ],
-            "names": {k: v["name"] for k, v in STAGE_META.items()},
+            "groups": groups,
+            "names": names,
             "cli_path": str(Path(__file__).resolve()),
         },
         ensure_ascii=False,
@@ -3867,6 +4608,7 @@ def render_board_html(board: dict[str, Any]) -> str:
         </div>
         <div class="kv-grid">
           <div class="kv-k">项目</div><div class="kv-v">${{esc(card.project)}} (${{esc(card.stack)}} / ${{esc(card.mode)}})</div>
+          <div class="kv-k">流程 / 风险</div><div class="kv-v">${{esc(card.flow || "development")}} ${{card.risk_level ? "· " + esc(card.risk_level) : ""}} · 门禁: ${{esc(card.gate_label || card.gate_type || "—")}}</div>
           <div class="kv-k">分支</div><div class="kv-v"><code>${{esc(card.branch)}}</code> → <code>${{esc(card.base_branch)}}</code></div>
           <div class="kv-k">状态 / 耗时</div><div class="kv-v">${{esc(card.run_status)}} · ${{esc(card.age_label)}} ${{card.is_stuck ? "(卡住)" : ""}}</div>
           <div class="kv-k">更新时间</div><div class="kv-v">${{esc(card.updated_at_iso)}}</div>
@@ -3925,6 +4667,9 @@ def render_board_html(board: dict[str, Any]) -> str:
                   <div class="col-body">
                     ${{list.length === 0 ? `<div class="empty-hint">暂无任务</div>` : list.map(c => {{
                       const badges = [];
+                      if (c.risk_level) badges.push(`<span class="badge">${{esc(c.risk_level)}}</span>`);
+                      if (c.flow && c.flow !== "development" && c.flow !== "debug") badges.push(`<span class="badge">${{esc(c.flow)}}</span>`);
+                      if (c.gate_label) badges.push(`<span class="badge">${{esc(c.gate_label)}}</span>`);
                       if (c.is_readonly) badges.push(`<span class="badge readonly">只读</span>`);
                       if (c.release_badge) badges.push(`<span class="badge release">${{esc(c.release_badge)}}</span>`);
                       if (c.mode === "personal") badges.push(`<span class="badge">personal</span>`);
@@ -4007,9 +4752,10 @@ def cmd_board(args: argparse.Namespace) -> int:
     else:
         for entry in load_registry(reg_path):
             flow_roots.append((Path(entry["flow_root"]), entry))
-        local_root = resolve_flow_root(args.root)
-        if local_root.exists():
-            flow_roots.append((local_root, None))
+        if args.root or not args.registry:
+            local_root = resolve_flow_root(args.root)
+            if local_root.exists():
+                flow_roots.append((local_root, None))
 
     board = collect_board_data(
         flow_roots,
@@ -4042,6 +4788,168 @@ def cmd_board(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_flows(args: argparse.Namespace) -> int:
+    flow_root = resolve_flow_root(args.root)
+    profile = load_profile(flow_root)
+    flows = load_available_flows(flow_root)
+
+    if args.recommend:
+        worktree = Path(args.worktree).resolve() if args.worktree else Path.cwd().resolve()
+        try:
+            rec = select_flow_for_risk(
+                flow_root,
+                profile,
+                risk_level=args.risk,
+                track=args.track,
+                worktree=worktree,
+            )
+        except (LookupError, ValueError) as exc:
+            return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+        chosen = rec["flow"]
+        payload = {
+            "ok": True,
+            "recommended_flow": rec["flow_id"],
+            "flow_name": chosen["name"] if chosen else rec["flow_id"],
+            "kind": chosen["kind"] if chosen else args.track,
+            "risk_level": rec["risk_level"],
+            "reason": rec["reason"],
+            "escalated": rec["escalated"],
+            "sql_files": rec["sql_files"],
+            "steps": [
+                {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "gate": s["gate"],
+                    "gate_label": s["gate_label"],
+                    "when": s["when"],
+                }
+                for s in (chosen["steps"] if chosen else [])
+            ],
+            "requires": chosen["requires"] if chosen else [],
+        }
+        return emit(payload, args.json, code=0)
+
+    if args.show:
+        fid = args.show.strip()
+        if fid not in flows:
+            return emit(
+                {"ok": False, "error": f"Flow not found: `{fid}`. Available: {', '.join(sorted(flows))}"},
+                args.json,
+                code=2,
+            )
+        fdef = flows[fid]
+        payload = {
+            "ok": True,
+            "flow": {
+                "id": fdef["id"],
+                "name": fdef["name"],
+                "kind": fdef["kind"],
+                "source": fdef["source"],
+                "description": fdef["description"],
+                "requires": fdef["requires"],
+                "optional_stages": fdef["optional_stages"],
+                "path": fdef["path"],
+                "steps": [
+                    {
+                        "id": s["id"],
+                        "name": s["name"],
+                        "artifact": s["artifact"],
+                        "gate": s["gate"],
+                        "gate_label": s["gate_label"],
+                        "when": s["when"],
+                        "optional": s["optional"],
+                        "allow_edit_code": s["allow_edit_code"],
+                        "allow_db_readonly": s["allow_db_readonly"],
+                    }
+                    for s in fdef["steps"]
+                ],
+            },
+        }
+        return emit(payload, args.json, code=0)
+
+    summary = [
+        {
+            "id": f["id"],
+            "name": f["name"],
+            "kind": f["kind"],
+            "source": f["source"],
+            "description": f["description"],
+            "step_count": len(f["steps"]),
+            "steps": [{"id": s["id"], "gate": s["gate"], "gate_label": s["gate_label"]} for s in f["steps"]],
+            "requires": f["requires"],
+        }
+        for f in flows.values()
+    ]
+    if args.json:
+        return emit(
+            {
+                "ok": True,
+                "count": len(summary),
+                "flow_routing": profile.get("_flow_routing", {}),
+                "flows": summary,
+            },
+            True,
+            code=0,
+        )
+
+    print(f"okf-flow 可用流程模板 ({len(summary)} 个):")
+    for item in summary:
+        seq = " -> ".join(f"{s['id']}({s['gate_label']})" for s in item["steps"])
+        req = f" | 依赖能力: {', '.join(item['requires'])}" if item["requires"] else ""
+        print(
+            f"  - {item['id']} [{item['kind']}/{item['source']}] {item['name']} ({item['step_count']} 步){req}"
+        )
+        print(f"      {seq}")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    flow_root = resolve_flow_root(args.root)
+    profile = load_profile(flow_root)
+    repo_dir = Path(args.repo_dir).resolve() if args.repo_dir else flow_root.parent
+
+    try:
+        cap_report = evaluate_capabilities(flow_root, profile, flow_id=args.flow)
+    except LookupError as exc:
+        return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+
+    profile_exists = (flow_root / "profile.toml").exists()
+    okf_brain_cfg = str(profile.get("project", {}).get("okf_brain") or "").strip()
+    brain_status = "not_configured"
+    if okf_brain_cfg:
+        brain_path = (repo_dir / okf_brain_cfg).resolve()
+        brain_status = "ok" if (brain_path / "index.md").exists() else "missing"
+
+    payload = {
+        "ok": cap_report["ok"],
+        "flow_root": str(flow_root),
+        "profile_exists": profile_exists,
+        "flow": args.flow or "",
+        "okf_brain": okf_brain_cfg,
+        "okf_brain_status": brain_status,
+        "capabilities": cap_report["capabilities"],
+    }
+    code = 0 if cap_report["ok"] else 1
+    if args.json:
+        return emit(payload, True, code=code)
+
+    print(f"okf-flow doctor 能力与环境预检 ({'READY' if payload['ok'] else 'MISSING REQUIRED CAPABILITIES'})")
+    print(f"  profile.toml : {'OK' if profile_exists else 'NOT INITIALIZED'} ({flow_root})")
+    print(f"  okf_brain    : {brain_status}{f' ({okf_brain_cfg})' if okf_brain_cfg else ''}")
+    for cap in cap_report["capabilities"]:
+        status = "OK" if cap["ok"] else "FAIL"
+        details = []
+        if cap["cmd_binary"]:
+            details.append(f"cmd:{cap['cmd_binary']}={'OK' if cap['cmd_ok'] else 'MISSING'}")
+        for env_item in cap["env_checks"]:
+            details.append(f"env:{env_item['name']}={'SET' if env_item['present'] else 'MISSING'}")
+        detail_str = f" ({', '.join(details)})" if details else ""
+        print(f"  - [{status}] {cap['id']}: {cap['description']}{detail_str}")
+        if not cap["ok"] and cap["hint"]:
+            print(f"      hint: {cap['hint']}")
+    return code
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
     schema = {
         "name": "okf-flow",
@@ -4049,6 +4957,8 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "okf_version": "0.3",
         "exit_codes": {"0": "ok", "1": "gate_blocked_or_guard_denied", "2": "usage_or_hook_block"},
         "tracks": {"dev": list(DEV_STAGES), "debug": list(DEBUG_STAGES)},
+        "risk_levels": list(RISK_LEVELS),
+        "gate_types": list(GATE_TYPES),
         "workflow_modes": {
             k: {
                 fk: v[fk]
@@ -4060,10 +4970,13 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "builtin_languages": sorted(p.stem for p in LANGUAGES_DIR.glob("*.toml"))
         if LANGUAGES_DIR.exists()
         else [],
+        "builtin_flows": sorted(p.stem for p in FLOWS_DIR.glob("*.toml")) if FLOWS_DIR.exists() else [],
         "commands": [
             "init-profile",
             "init-hooks",
             "setup-brain",
+            "flows",
+            "doctor",
             "start",
             "status",
             "next",
@@ -4176,11 +5089,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_hooks.add_argument("--json", action="store_true", help="Emit JSON output")
     p_hooks.set_defaults(func=cmd_init_hooks)
 
-    p_start = sub.add_parser("start", help="Start a new dev or debug workflow run")
+    p_flows = sub.add_parser(
+        "flows", help="List available flow templates (builtin + project custom) or preview risk routing"
+    )
+    add_common(p_flows)
+    p_flows.add_argument("--show", help="Show detailed step/gate contract for a specific flow ID")
+    p_flows.add_argument(
+        "--recommend", action="store_true", help="Preview automatic flow selection for --risk level"
+    )
+    p_flows.add_argument("--risk", choices=list(RISK_LEVELS), help="Risk level (L0/L1/L2/L3)")
+    p_flows.add_argument("--track", choices=["dev", "debug"], default="dev")
+    p_flows.add_argument("--worktree", help="Git worktree path for SQL diff escalation check")
+    p_flows.set_defaults(func=cmd_flows)
+
+    p_doc = sub.add_parser(
+        "doctor", help="Pre-flight check required capabilities, CLI binaries, and env vars (redacted)"
+    )
+    add_common(p_doc)
+    p_doc.add_argument("--flow", help="Validate capabilities required by a specific flow ID")
+    p_doc.add_argument("--repo-dir", help="Target repo directory (default: flow_root parent)")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_start = sub.add_parser("start", help="Start a new dev, debug, or custom SOP workflow run")
     add_common(p_start)
     p_start.add_argument("slug", help="Short task slug (e.g. order-timeout)")
     p_start.add_argument("--title", help="Human-readable task title")
     p_start.add_argument("--track", choices=["dev", "debug"], default="dev")
+    p_start.add_argument("--flow", help="Explicit flow ID (e.g. development, development-lite, sql-delivery)")
+    p_start.add_argument(
+        "--risk", choices=list(RISK_LEVELS), help="Risk level (L0/L1/L2/L3) for automatic flow routing"
+    )
     p_start.add_argument("--mode", choices=list(WORKFLOW_MODES.keys()), help="Override profile workflow mode")
     p_start.add_argument("--base-branch", help="Override profile base_branch")
     p_start.add_argument("--worktree", help="Git worktree path (default: cwd)")

@@ -1,6 +1,6 @@
 # okf-flow 架构设计文档（OKF-Native Agent Coding Workflow）
 
-> **版本**：v0.3.0（全局跨工具注册表 + 静态看板 + 个人/公司双模式 + 多平台 CI）  
+> **版本**：v0.4.0（多 Flow 模板 + L0–L3 选模 + 5 态门禁 + `doctor` 能力预检 + 全局静态看板）  
 > **定位**：将 Open Knowledge Format (OKF v0.3) 的确定性导航、渐进式披露、分层叠加与分级沉淀理论，应用到多仓库、多 Worktree、多语言软件研发全生命周期的零依赖工作流引擎与 Agent Skills 套件。
 
 ---
@@ -173,5 +173,5 @@ O2 结论（根因、影响面、建议动作、生产只读核对 SQL）
 ## 八、分阶段演进路线
 
 - **Phase 1（已完成 v0.1–v0.3）**：零依赖 `okf_flow.py` 状态机 CLI、双轨 11 个 OKF 阶段 Playbook、4 套语言预设、个人/公司双模式、AC 需求完整度门禁、多平台发布引擎、宿主 Hook 硬拦截、跨工具全局项目注册表（`~/.okf-flow/registry.toml`）、`projects`/`finish`/`clean` 与 `board`（终端 + 单文件静态 HTML 看板）。
-- **Phase 2（内核增强与外部适配器）**：支持单项目多 Flow 模板（`development` / `development-lite` / 专项 SOP）、L0/L1/L2 风险分级选模、5 种阶段门禁态（`manual`/`conditional`/`on_demand`/`auto`/`deploy_verify` + `when` 条件触发）、`requires` 能力与变量预检（`doctor`），以及 `P5/P6/P7` 外部审查/只读测库/测服日志适配器。
+- **Phase 2（已完成核心引擎 v0.4）**：单项目多 Flow 模板（`development` / `development-lite` / `debug` / `sql-delivery` + `.okf-flow/flows/*.toml` 自定义 SOP 步骤序列）、L0–L3 风险分级选模（含 SQL/migration 自动升格）、5 种阶段门禁态（`manual`/`conditional`/`on_demand`/`auto`/`deploy_verify` + `when` 条件触发）、`requires` 能力与环境变量脱敏预检（`doctor`）；后续按具体公司环境补插 `P5/P6/P7` 适配器。
 - **Phase 3（远期规划：`okf-flow ui` 本机只读控制台）**：开发期用 Vite 构建静态产物内嵌至 CLI、使用期零 Node 依赖由 Python 标准库托管 `127.0.0.1:8765`，合体交付「开发流程看板 + 配置总览/变量中心（只读 TOML/YAML 双视图）+ `okf-graph` 项目知识图谱」。

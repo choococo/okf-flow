@@ -7,7 +7,7 @@
 
 [English](./README.md) | **中文**
 
-> **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.3.0）** —— 融合个人轻量 / 公司严控双模式（必选与可选阶段裁剪）、AC 需求完整度自动核对、跨工具全局看板（终端 + 单文件静态 HTML）、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线（GitHub / GitLab / Jenkins / Local / Custom）与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
+> **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.4.0）** —— 融合多 Flow 模板（标准/轻量/专项 SOP）、L0–L3 风险分级自动选模、5 种细粒度阶段门禁（含按需 SQL 核验）、能力与变量预检（`doctor`）、AC 需求完整度自动核对、跨工具全局看板（终端 + 单文件静态 HTML）、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
 
 完全遵循开放的 [Agent Skills (`agentskills.io`)](https://agentskills.io) 标准，纯 Python 3 标准库零依赖，支持 **Claude Code、Codex、Antigravity、WorkBuddy、CodeBuddy、ZCode** 开箱即用，并与 `okf-skill` / `okf-memory` / `okf-graph` 原生协议互通。
 
@@ -40,6 +40,10 @@
   - 在 `G1`/`G2` 声明 `AC-01`、`AC-02`...，`verify-spec` 与 `P5`/`P7`/`P8` 门禁代码级核查每条需求是否均已映射且无 `GAP`，漏一条直接阻断推进并自动生成 PR/MR 验收矩阵。
 - **多平台发布与 CI 流水线（不绑定 GitHub）**：
   - `release plan | tag | watch | pr`（兼容旧命令 `gh-release`）统一支持 **`github`（`gh`）、`gitlab`（`glab`）、`jenkins`、`local`、`custom`**，并在 `assets/ci/` 提供可选的 GitHub Actions / GitLab CI / Jenkins 门禁模板。
+- **多 Flow 模板、L0–L3 风险选模、5 态门禁与能力预检（`flows` / `doctor`）**：
+  - 内置 `development`（标准交付）、`development-lite`（轻量交付）、`debug`（只读排查）及 `sql-delivery`（统计口径与 SQL 交付 SOP），并支持在 `.okf-flow/flows/*.toml` 扩展自定义 SOP 步骤序列；
+  - `start --risk L0|L1|L2|L3` 按风险自动选模（改动命中 `.sql`/migration 时自动升格标准流程并激活按需核验）；
+  - 支持 `manual` / `conditional` / `on_demand` / `auto` / `deploy_verify` 5 种阶段门禁态，配合 `doctor` 脱敏预检 CLI 与环境变量就绪度。
 - **跨工具全局注册表与零依赖看板（`projects` / `board` / `finish` / `clean`）**：
   - 自动维护 `~/.okf-flow/registry.toml`，把你在 **Codex / Antigravity / ZCode / Claude Code / Cursor / dsh** 等不同工具与多仓库/多 worktree 中推进的任务自动汇总；
   - `board` 一键查看全局「在办 / 卡住 / 只读 / 今日更新」与阶段泳道，支持 `--html` / `--open` 生成零 Node 依赖的自包含单文件 HTML 看板（含超时告警条、搜索筛选、详情抽屉与一键复制快捷命令）。
@@ -132,7 +136,13 @@ $FLOW distill
 $FLOW start pay-502 --track debug --title "排查支付回调 502"
 $FLOW promote
 
-# 10. 跨项目 / 跨工具全局看板（终端总览 + 单文件静态 HTML 看板）与任务清理
+# 10. 多 Flow 模板、L0-L3 风险自动选模与能力预检
+$FLOW flows
+$FLOW flows --recommend --risk L1
+$FLOW doctor --flow sql-delivery
+$FLOW start gmv-report --flow sql-delivery --title "核对 GMV 统计口径"
+
+# 11. 跨项目 / 跨工具全局看板（终端总览 + 单文件静态 HTML 看板）与任务清理
 $FLOW projects
 $FLOW board
 $FLOW board --open

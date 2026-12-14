@@ -947,6 +947,375 @@ class OkfFlowTests(unittest.TestCase):
         self.assertIn("STUCK", txt)
         self.assertNotIn("排查支付回调 502", txt)
 
+    def test_multi_flow_templates_and_custom_sop_lifecycle(self) -> None:
+        run_cli("init-profile", "--root", str(self.root), "--repo-dir", str(self.repo), "--json")
+
+        # Add a project-local custom flow override/extension
+        custom_flows_dir = self.root / "flows"
+        custom_flows_dir.mkdir(parents=True, exist_ok=True)
+        (custom_flows_dir / "hotfix-sop.toml").write_text(
+            '[flow]\nid = "hotfix-sop"\nname = "紧急止血 SOP"\nkind = "sop"\nrequires = ["git"]\n\n'
+            '[[steps]]\nid = "H1"\nname = "止血评估"\nartifact = "h1-triage.md"\ngate = "manual"\n',
+            encoding="utf-8",
+        )
+
+        rc_f, fdata = run_cli("flows", "--root", str(self.root), "--json")
+        self.assertEqual(rc_f, 0)
+        assert isinstance(fdata, dict)
+        flow_ids = {f["id"] for f in fdata["flows"]}
+        self.assertTrue(
+            {"development", "development-lite", "debug", "sql-delivery", "hotfix-sop"} <= flow_ids
+        )
+
+        # Start built-in custom SOP: sql-delivery (S1 manual -> S2 auto -> S3 on_demand -> S4 manual -> DONE)
+        rc_s, started = run_cli(
+            "start",
+            "gmv-report",
+            "--flow",
+            "sql-delivery",
+            "--title",
+            "核对双十二 GMV 统计口径",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc_s, 0)
+        assert isinstance(started, dict)
+        self.assertEqual(started["flow"], "sql-delivery")
+        self.assertEqual(started["flow_kind"], "sop")
+        self.assertEqual(started["stage"], "S1")
+        run_dir = Path(started["run_dir"])
+
+        # SOP step enforces allow_edit_code=False
+        rc_g, gdata = run_cli("guard", "edit_code", "--root", str(self.root), "--json")
+        self.assertEqual(rc_g, 1)
+        assert isinstance(gdata, dict)
+        self.assertFalse(gdata["allowed"])
+
+        # Board renders custom SOP card with flow & gate_label
+        html_path = Path(self.tmp.name) / "sop-board.html"
+        rc_b, bdata = run_cli("board", "--root", str(self.root), "--html", str(html_path), "--json")
+        self.assertEqual(rc_b, 0)
+        assert isinstance(bdata, dict)
+        self.assertEqual(bdata["cards"][0]["flow"], "sql-delivery")
+        self.assertEqual(bdata["cards"][0]["gate_type"], "manual")
+        self.assertIn("专项 SOP", html_path.read_text(encoding="utf-8"))
+
+        # S1 requires manual approval
+        complete_artifact(run_dir / "s1-metrics-scope.md")
+        rc_blk, _ = run_cli("advance", "--root", str(self.root), "--json")
+        self.assertEqual(rc_blk, 1)
+        rc_s2, s2 = run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        self.assertEqual(rc_s2, 0)
+        assert isinstance(s2, dict)
+        self.assertEqual(s2["to"], "S2")
+
+        # S2 is gate=auto -> advances without --approved
+        complete_artifact(run_dir / "s2-sql-draft.md")
+        rc_s3, s3 = run_cli("advance", "--root", str(self.root), "--json")
+        self.assertEqual(rc_s3, 0)
+        assert isinstance(s3, dict)
+        self.assertEqual(s3["to"], "S3")
+
+        # S3 -> S4 -> DONE
+        complete_artifact(run_dir / "s3-explain-check.md")
+        rc_s4, s4 = run_cli("advance", "--root", str(self.root), "--json")
+        self.assertEqual(rc_s4, 0)
+        assert isinstance(s4, dict)
+        self.assertEqual(s4["to"], "S4")
+        complete_artifact(run_dir / "s4-delivery.md")
+        rc_done, done = run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        self.assertEqual(rc_done, 0)
+        assert isinstance(done, dict)
+        self.assertEqual(done["to"], "DONE")
+        self.assertEqual(done["status"], "completed")
+
+    def test_risk_routing_and_on_demand_sql_gate(self) -> None:
+        # Init a real git repository for SQL diff detection
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Dev"], cwd=self.repo, check=True)
+        (self.repo / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: init"], cwd=self.repo, check=True, capture_output=True)
+
+        run_cli("init-profile", "--root", str(self.root), "--repo-dir", str(self.repo), "--json")
+
+        # L1 without SQL changes recommends development-lite
+        rc_rec, rec = run_cli(
+            "flows",
+            "--recommend",
+            "--risk",
+            "L1",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc_rec, 0)
+        assert isinstance(rec, dict)
+        self.assertEqual(rec["recommended_flow"], "development-lite")
+        self.assertFalse(rec["escalated"])
+
+        # Start with --risk L1 -> development-lite (G1 -> G3 -> G4 -> P5 -> hops over P6 -> P8)
+        rc_st, st = run_cli(
+            "start",
+            "copy-fix",
+            "--risk",
+            "L1",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc_st, 0)
+        assert isinstance(st, dict)
+        self.assertEqual(st["flow"], "development-lite")
+        self.assertEqual(st["risk_level"], "L1")
+        rdir = Path(st["run_dir"])
+
+        complete_artifact(rdir / "g1-scope.md", extra_body="- [ ] AC-01: 文案更新生效")
+        rc_g3, a1 = run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        self.assertEqual(rc_g3, 0)
+        assert isinstance(a1, dict)
+        self.assertEqual(a1["to"], "G3")
+
+        complete_artifact(rdir / "g3-walkthrough.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--json")[0], 0)
+        complete_artifact(rdir / "g4-test.md")
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--json")[0], 0)
+
+        # At P5, no SQL changes -> advancing hops automatically over P6(on_demand) directly to P8!
+        complete_artifact(rdir / "p5-review.md", extra_body="- AC-01: PASS\n结论: PASS")
+        rc_p8, a_p8 = run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        self.assertEqual(rc_p8, 0)
+        assert isinstance(a_p8, dict)
+        self.assertEqual(a_p8["to"], "P8")
+        self.assertIn("P6", a_p8["skipped_stages"])
+
+        # Now add an untracked SQL migration file -> L1 risk auto-escalates to standard development!
+        (self.repo / "migrations").mkdir()
+        (self.repo / "migrations" / "001_add_index.sql").write_text("SELECT 1;\n", encoding="utf-8")
+        rc_esc, esc = run_cli(
+            "flows",
+            "--recommend",
+            "--risk",
+            "L1",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        self.assertEqual(rc_esc, 0)
+        assert isinstance(esc, dict)
+        self.assertEqual(esc["recommended_flow"], "development")
+        self.assertTrue(esc["escalated"])
+        self.assertIn("migrations/001_add_index.sql", esc["sql_files"])
+
+    def test_doctor_capability_preflight_redacts_secrets(self) -> None:
+        run_cli("init-profile", "--root", str(self.root), "--repo-dir", str(self.repo), "--json")
+
+        # Without TEST_DB_DSN, doctor --flow sql-delivery fails cleanly (exit 1)
+        clean_env = {"OKF_FLOW_NO_REGISTRY": "1", "TEST_DB_DSN": ""}
+        rc_miss, miss = run_cli(
+            "doctor", "--flow", "sql-delivery", "--root", str(self.root), "--json", env=clean_env
+        )
+        self.assertEqual(rc_miss, 1)
+        assert isinstance(miss, dict)
+        self.assertFalse(miss["ok"])
+        self.assertEqual(miss["capabilities"][0]["id"], "dbx_test")
+        self.assertFalse(miss["capabilities"][0]["env_checks"][0]["present"])
+
+        # With TEST_DB_DSN set, doctor passes (exit 0) and NEVER leaks raw secret value
+        secret_dsn = "postgres://ro_user:ultra_secret_token_98765@db.internal:5432/mall"
+        ok_env = {"OKF_FLOW_NO_REGISTRY": "1", "TEST_DB_DSN": secret_dsn}
+        rc_ok, ok_data = run_cli(
+            "doctor", "--flow", "sql-delivery", "--root", str(self.root), "--json", env=ok_env
+        )
+        self.assertEqual(rc_ok, 0)
+        assert isinstance(ok_data, dict)
+        self.assertTrue(ok_data["ok"])
+        self.assertNotIn("ultra_secret_token_98765", json.dumps(ok_data))
+
+        # Whitespace-only env var must still fail
+        ws_env = {"OKF_FLOW_NO_REGISTRY": "1", "TEST_DB_DSN": "   "}
+        rc_ws, _ = run_cli("doctor", "--flow", "sql-delivery", "--root", str(self.root), "--json", env=ws_env)
+        self.assertEqual(rc_ws, 1)
+
+        # Undefined required capability must fail (not silently report ok=True)
+        custom_flows_dir = self.root / "flows"
+        custom_flows_dir.mkdir(parents=True, exist_ok=True)
+        (custom_flows_dir / "custom-cap.toml").write_text(
+            '[flow]\nid = "custom-cap"\nname = "Custom Cap Flow"\nkind = "sop"\nrequires = ["unconfigured_tool"]\n\n'
+            '[[steps]]\nid = "C1"\nname = "Check"\ntemplate_sections = ["## 标题 #1"]\n',
+            encoding="utf-8",
+        )
+        rc_undef, undef = run_cli(
+            "doctor", "--flow", "custom-cap", "--root", str(self.root), "--json", env=clean_env
+        )
+        self.assertEqual(rc_undef, 1)
+        assert isinstance(undef, dict)
+        self.assertFalse(undef["ok"])
+        self.assertFalse(undef["capabilities"][0]["configured"])
+
+        # Verify Python 3.9 TOML fallback preserves `#` inside quoted strings
+        parsed_flows = okf_flow.load_available_flows(self.root)
+        self.assertEqual(parsed_flows["custom-cap"]["steps"][0]["template_sections"], ["## 标题 #1"])
+
+    def test_p5_rework_regressions_sql_unstaged_legacy_p6_sop_hooks_and_board_counts(self) -> None:
+        # 1. Tracked unstaged modification (` M migrations/001_schema.py`) must not truncate path
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Dev"], cwd=self.repo, check=True)
+        (self.repo / "migrations").mkdir()
+        mig = self.repo / "migrations" / "001_schema.py"
+        mig.write_text("# v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "migrations/001_schema.py"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-m", "chore: init"], cwd=self.repo, check=True, capture_output=True)
+
+        run_cli(
+            "init-profile",
+            "--mode",
+            "personal",
+            "--root",
+            str(self.root),
+            "--repo-dir",
+            str(self.repo),
+            "--json",
+        )
+
+        # 2. Legacy personal-mode run at P6 (no SQL diff) must STILL block on TODO/missing content
+        _, leg = run_cli(
+            "start", "legacy-p6", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
+        assert isinstance(leg, dict)
+        leg_dir = Path(leg["run_dir"])
+        complete_artifact(leg_dir / "g1-scope.md", extra_body="- [ ] AC-01: ok")
+        run_cli("advance", "--approved", "--to", "G3", "--root", str(self.root), "--json")
+        complete_artifact(leg_dir / "g3-walkthrough.md")
+        run_cli("advance", "--root", str(self.root), "--json")
+        complete_artifact(leg_dir / "g4-test.md")
+        run_cli("advance", "--root", str(self.root), "--json")
+        complete_artifact(leg_dir / "p5-review.md", extra_body="- AC-01: PASS\nPASS")
+        run_cli("advance", "--to", "P6", "--root", str(self.root), "--json")
+        rc_p6_chk, p6_chk = run_cli("check", "--root", str(self.root), "--json")
+        self.assertEqual(rc_p6_chk, 1)
+        assert isinstance(p6_chk, dict)
+        self.assertFalse(p6_chk["ok"])
+        run_cli("finish", "--root", str(self.root), "--json")
+
+        # 3. Unstaged modification of tracked migration file triggers SQL diff & activates P6 in development-lite
+        mig.write_text("# v2 altered\n", encoding="utf-8")
+        touched, files = okf_flow.detect_diff_touches_sql(self.repo, "main")
+        self.assertTrue(touched)
+        self.assertIn("migrations/001_schema.py", files)
+
+        _, lite_run = run_cli(
+            "start",
+            "lite-sql",
+            "--flow",
+            "development-lite",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        assert isinstance(lite_run, dict)
+        ldir = Path(lite_run["run_dir"])
+        complete_artifact(ldir / "g1-scope.md", extra_body="- [ ] AC-01: migration")
+        run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        complete_artifact(ldir / "g3-walkthrough.md")
+        run_cli("advance", "--root", str(self.root), "--json")
+        complete_artifact(ldir / "g4-test.md")
+        run_cli("advance", "--root", str(self.root), "--json")
+        complete_artifact(ldir / "p5-review.md", extra_body="- AC-01: PASS\nPASS")
+        rc_to_p6, to_p6 = run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        self.assertEqual(rc_to_p6, 0)
+        assert isinstance(to_p6, dict)
+        self.assertEqual(to_p6["to"], "P6")
+        run_cli("finish", "--root", str(self.root), "--json")
+
+        # 4. L3 conditional gate (G4) requires --approved & P8 deploy_verify defaults to DONE
+        _, l3 = run_cli(
+            "start",
+            "high-risk",
+            "--risk",
+            "L3",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        assert isinstance(l3, dict)
+        l3_dir = Path(l3["run_dir"])
+        complete_artifact(l3_dir / "g1-scope.md", extra_body="- [ ] AC-01: core")
+        run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        complete_artifact(l3_dir / "g2-spec.md")
+        run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        complete_artifact(l3_dir / "g3-walkthrough.md")
+        run_cli("advance", "--root", str(self.root), "--json")
+        complete_artifact(l3_dir / "g4-test.md")
+        rc_g4_blk, _ = run_cli("advance", "--root", str(self.root), "--json")
+        self.assertEqual(rc_g4_blk, 1)
+        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--json")[0], 0)
+        complete_artifact(l3_dir / "p5-review.md", extra_body="- AC-01: PASS\nPASS")
+        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--json")[0], 0)
+        complete_artifact(l3_dir / "p6-test-plan.md")
+        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--json")[0], 0)
+        complete_artifact(l3_dir / "p7-verify.md", extra_body="- AC-01: PASS")
+        self.assertEqual(run_cli("advance", "--approved", "--root", str(self.root), "--json")[0], 0)
+        complete_artifact(l3_dir / "p8-release.md")
+        # deploy_verify blocks without --approved, then finishes to DONE with --approved
+        self.assertEqual(run_cli("advance", "--root", str(self.root), "--json")[0], 1)
+        rc_done, done = run_cli("advance", "--approved", "--root", str(self.root), "--json")
+        self.assertEqual(rc_done, 0)
+        assert isinstance(done, dict)
+        self.assertEqual(done["to"], "DONE")
+
+        # 5. Custom SOP PreToolUse hook blocks Edit & 2 active S1 runs count as stage_counts["S1"] == 2
+        run_cli(
+            "start",
+            "sop-1",
+            "--flow",
+            "sql-delivery",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        run_cli(
+            "start",
+            "sop-2",
+            "--flow",
+            "sql-delivery",
+            "--root",
+            str(self.root),
+            "--worktree",
+            str(self.repo),
+            "--json",
+        )
+        rc_hook, _ = run_cli(
+            "hook-eval",
+            "PreToolUse",
+            "--root",
+            str(self.root),
+            "--payload",
+            json.dumps({"tool_name": "Edit", "tool_input": {"file_path": "src/app.py"}}),
+        )
+        self.assertEqual(rc_hook, 2)
+        rc_b, bdata = run_cli("board", "--root", str(self.root), "--json")
+        self.assertEqual(rc_b, 0)
+        assert isinstance(bdata, dict)
+        self.assertEqual(bdata["stage_counts"]["S1"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

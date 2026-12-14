@@ -1,0 +1,51 @@
+[flow]
+id = "sql-delivery"
+name = "统计口径与 SQL 交付"
+kind = "sop"
+description = "专项 SOP：只读统计口径确认、脱敏取样 SQL、执行计划（EXPLAIN）核验与最终结果交付。"
+requires = ["dbx_test"]
+optional_stages = []
+
+[[steps]]
+id = "S1"
+name = "口径与需求确认"
+artifact = "s1-metrics-scope.md"
+gate = "manual"
+when = "always"
+allow_edit_code = false
+allow_release = false
+allow_db_readonly = true
+template_title = "S1 统计口径与需求范围确认"
+
+[[steps]]
+id = "S2"
+name = "只读 SQL 编写与取样"
+artifact = "s2-sql-draft.md"
+gate = "auto"
+when = "always"
+allow_edit_code = false
+allow_release = false
+allow_db_readonly = true
+template_title = "S2 只读 SQL 编写与脱敏取样"
+
+[[steps]]
+id = "S3"
+name = "SQL 执行计划核验"
+artifact = "s3-explain-check.md"
+gate = "on_demand"
+when = "always"
+allow_edit_code = false
+allow_release = false
+allow_db_readonly = true
+template_title = "S3 SQL 执行计划（EXPLAIN）核验"
+
+[[steps]]
+id = "S4"
+name = "结果核对与交付归档"
+artifact = "s4-delivery.md"
+gate = "manual"
+when = "always"
+allow_edit_code = false
+allow_release = false
+allow_db_readonly = true
+template_title = "S4 结果核对与交付总结"

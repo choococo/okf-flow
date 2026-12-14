@@ -217,3 +217,24 @@ $FLOW finish --run <run-id> --status cancelled --reason "需求变更"
 $FLOW clean --closed              # 默认 dry-run 预览
 $FLOW clean --closed --execute    # 真正归档到 .okf-flow/archive/
 ```
+
+---
+
+## 九、多 Flow 模板、L0–L3 自动选模与 `doctor` 能力预检
+
+```bash
+# 查看所有内置 + 项目自定义（.okf-flow/flows/*.toml）流程与门禁类型
+$FLOW flows
+$FLOW flows --show sql-delivery
+
+# 按变更风险分级预演选模（L0/L1 默认走 development-lite；命中 SQL/migration 时自动升格 development）
+$FLOW flows --recommend --risk L1
+$FLOW start fix-typo --risk L1 --title "修复提示文案"
+
+# 启动专项 SOP（自定义步骤序列，例如统计口径与 SQL 交付）
+$FLOW start gmv-check --flow sql-delivery --title "核对大促 GMV 统计口径"
+
+# 预检当前项目或指定 Flow 的依赖能力（命令与环境变量只报 SET/MISSING，绝不输出明文密钥）
+$FLOW doctor
+$FLOW doctor --flow sql-delivery
+```

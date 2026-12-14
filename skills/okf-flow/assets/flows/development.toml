@@ -1,0 +1,53 @@
+[flow]
+id = "development"
+name = "标准开发交付"
+kind = "dev"
+description = "完整开发交付轨道（G1–P8 全流程 + 可选 P11），适合 L2 标准需求与 L3 高危/DB 变更。"
+requires = ["git"]
+optional_stages = ["P11"]
+
+[[steps]]
+id = "G1"
+gate = "manual"
+when = "always"
+
+[[steps]]
+id = "G2"
+gate = "manual"
+when = "always"
+
+[[steps]]
+id = "G3"
+gate = "auto"
+when = "always"
+
+[[steps]]
+id = "G4"
+gate = "conditional"
+when = "always"
+
+[[steps]]
+id = "P5"
+gate = "manual"
+when = "always"
+
+[[steps]]
+id = "P6"
+gate = "manual"
+when = "always"
+
+[[steps]]
+id = "P7"
+gate = "conditional"
+when = "always"
+
+[[steps]]
+id = "P8"
+gate = "deploy_verify"
+when = "always"
+
+[[steps]]
+id = "P11"
+gate = "on_demand"
+when = "always"
+optional = true

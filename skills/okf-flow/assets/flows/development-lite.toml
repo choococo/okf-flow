@@ -1,0 +1,38 @@
+[flow]
+id = "development-lite"
+name = "轻量开发交付"
+kind = "dev"
+description = "轻量交付轨道（适合 L0 极简配置 / L1 低风险小改）：跳过 G2/P7；P6 仅在改动涉及 SQL/migration 时按需触发。"
+requires = ["git"]
+optional_stages = ["P6"]
+
+[[steps]]
+id = "G1"
+gate = "manual"
+when = "always"
+
+[[steps]]
+id = "G3"
+gate = "auto"
+when = "always"
+
+[[steps]]
+id = "G4"
+gate = "conditional"
+when = "always"
+
+[[steps]]
+id = "P5"
+gate = "manual"
+when = "always"
+
+[[steps]]
+id = "P6"
+gate = "on_demand"
+when = "diff_touches_sql"
+optional = true
+
+[[steps]]
+id = "P8"
+gate = "deploy_verify"
+when = "always"

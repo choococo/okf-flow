@@ -1,0 +1,17 @@
+[flow]
+id = "debug"
+name = "未知问题只读排查"
+kind = "debug"
+description = "只读取证与根因定位轨道（O1 → O2），严禁修改代码；确认需修复时通过 promote 升级为开发流程。"
+requires = ["git"]
+optional_stages = []
+
+[[steps]]
+id = "O1"
+gate = "auto"
+when = "always"
+
+[[steps]]
+id = "O2"
+gate = "manual"
+when = "always"

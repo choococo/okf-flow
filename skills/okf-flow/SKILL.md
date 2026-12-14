@@ -5,13 +5,13 @@ description: >
   progressive-disclosure stage playbooks, multi-language presets (Python/Java/Go/TypeScript),
   code-level guardrails, and built-in GitHub Actions release pipeline. Use for structured
   coding workflows, multi-worktree task tracking, code review gates, or /okf-flow.
-argument-hint: "[status | next | check | advance | board | projects | finish | clean | guard | distill]"
+argument-hint: "[status | next | check | advance | flows | doctor | board | projects | finish | clean | guard | distill]"
 license: MIT
 compatibility: >
   Works with Claude Code, Codex, Antigravity, WorkBuddy, CodeBuddy, and ZCode.
   Zero external dependencies; runs via bundled Python 3 stdlib script `scripts/okf_flow.py`.
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
   author: "okf-ecosystem"
 ---
 
