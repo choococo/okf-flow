@@ -32,7 +32,7 @@ Follows the open [Agent Skills (`agentskills.io`)](https://agentskills.io) stand
   - Project-specific hooks live in `profile.toml` while stage gates remain uniform across repos.
 - **Built-in GitHub Actions P8 release pipeline**: `gh-release plan | tag | watch | pr` (safe dry-run by default; validates green CI before opening PRs).
 - **Multi-flow templates, L0–L3 risk routing, 5-state gates & capability pre-flight (`flows` / `doctor`)**: Ships with `development`, `development-lite`, `debug`, and custom-step `sql-delivery` SOP (extensible via `.okf-flow/flows/*.toml`); auto-routes low-risk `L0`/`L1` changes to lean delivery and auto-escalates when diffs touch SQL/migrations; enforces `manual`/`conditional`/`on_demand`/`auto`/`deploy_verify` gates and secret-redacted `doctor` checks.
-- **Cross-tool global registry & zero-dependency Kanban board (`projects` / `board` / `finish` / `clean`)**: Aggregates runs across repos, worktrees, and AI tools (Codex, Antigravity, ZCode, Claude Code, Cursor, terminal) in `~/.okf-flow/registry.toml`; `board --open` exports a self-contained single-file HTML Kanban board with active/stuck/read-only KPIs, stage swimlanes, and copyable CLI actions.
+- **Cross-tool global registry, Kanban board & local read-only Web UI (`projects` / `board` / `ui` / `finish` / `clean`)**: Aggregates runs across repos, worktrees, and AI tools (Codex, Antigravity, ZCode, Claude Code, Cursor, terminal) in `~/.okf-flow/registry.toml`; `board --open` exports a single-file HTML snapshot, while `ui --open` starts a zero-Node Python stdlib local read-only Web console (`http://127.0.0.1:8765`) uniting live Kanban + artifact previews, Orvia-style Config Overview (3-column flow/step/TOML explorer), and secret-redacted Capability & Environment (`doctor`) center.
 - **Code-level guardrails**: Blocks advancing with missing artifacts, unfilled `TODO` markers, or leaked secrets; blocks code edits in read-only stages; enforces read-only SQL validation (`SELECT`/`EXPLAIN` only) during test-data sampling and debugging.
 
 ---
@@ -65,6 +65,7 @@ python3 skills/okf-flow/scripts/okf_flow.py advance --approved
 python3 skills/okf-flow/scripts/okf_flow.py flows --recommend --risk L1
 python3 skills/okf-flow/scripts/okf_flow.py doctor
 python3 skills/okf-flow/scripts/okf_flow.py board --open
+python3 skills/okf-flow/scripts/okf_flow.py ui --open
 ```
 
 Run quality checks (`ruff`) and unit tests:

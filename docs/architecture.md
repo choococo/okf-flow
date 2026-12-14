@@ -174,4 +174,4 @@ O2 结论（根因、影响面、建议动作、生产只读核对 SQL）
 
 - **Phase 1（已完成 v0.1–v0.3）**：零依赖 `okf_flow.py` 状态机 CLI、双轨 11 个 OKF 阶段 Playbook、4 套语言预设、个人/公司双模式、AC 需求完整度门禁、多平台发布引擎、宿主 Hook 硬拦截、跨工具全局项目注册表（`~/.okf-flow/registry.toml`）、`projects`/`finish`/`clean` 与 `board`（终端 + 单文件静态 HTML 看板）。
 - **Phase 2（已完成核心引擎 v0.4）**：单项目多 Flow 模板（`development` / `development-lite` / `debug` / `sql-delivery` + `.okf-flow/flows/*.toml` 自定义 SOP 步骤序列）、L0–L3 风险分级选模（含 SQL/migration 自动升格）、5 种阶段门禁态（`manual`/`conditional`/`on_demand`/`auto`/`deploy_verify` + `when` 条件触发）、`requires` 能力与环境变量脱敏预检（`doctor`）；后续按具体公司环境补插 `P5/P6/P7` 适配器。
-- **Phase 3（远期规划：`okf-flow ui` 本机只读控制台）**：开发期用 Vite 构建静态产物内嵌至 CLI、使用期零 Node 依赖由 Python 标准库托管 `127.0.0.1:8765`，合体交付「开发流程看板 + 配置总览/变量中心（只读 TOML/YAML 双视图）+ `okf-graph` 项目知识图谱」。
+- **Phase 3（已完成 v0.5：`okf-flow ui` 本机只读控制台）**：纯 Python 3.9+ 标准库 `ThreadingHTTPServer` 托管模块化静态前端（零 Node.js 运行时依赖，默认 `127.0.0.1:8765`，严格只读 405 + 回环 Host 防护 + 路径/符号链接越界拦截 + 双重密钥脱敏），一站式交付「实时流程看板与产物抽屉预览 + 配置总览（三栏流程/操作序列/详情与 TOML 源码视图）+ 能力与环境预检中心」。后续按需接入 `okf-graph` 嵌入视图及公司定制适配器。

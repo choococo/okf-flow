@@ -5,13 +5,13 @@ description: >
   progressive-disclosure stage playbooks, multi-language presets (Python/Java/Go/TypeScript),
   code-level guardrails, and built-in GitHub Actions release pipeline. Use for structured
   coding workflows, multi-worktree task tracking, code review gates, or /okf-flow.
-argument-hint: "[status | next | check | advance | flows | doctor | board | projects | finish | clean | guard | distill]"
+argument-hint: "[status | next | check | advance | flows | doctor | board | ui | projects | finish | clean | guard | distill]"
 license: MIT
 compatibility: >
   Works with Claude Code, Codex, Antigravity, WorkBuddy, CodeBuddy, and ZCode.
   Zero external dependencies; runs via bundled Python 3 stdlib script `scripts/okf_flow.py`.
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
   author: "okf-ecosystem"
 ---
 
@@ -27,9 +27,10 @@ Operate every engineering task through a deterministic, OKF-backed stage machine
   ```bash
   python3 "<abs-path>/scripts/okf_flow.py" status --json
   python3 "<abs-path>/scripts/okf_flow.py" next
-  # Cross-project / cross-tool Kanban board (terminal or single-file HTML snapshot):
+  # Cross-project / cross-tool Kanban board (terminal, static HTML, or live local Web UI):
   python3 "<abs-path>/scripts/okf_flow.py" board
   python3 "<abs-path>/scripts/okf_flow.py" board --open
+  python3 "<abs-path>/scripts/okf_flow.py" ui --open
   ```
 
 ## 2. Three-Layer Spec Respect (L1 / L2 / L3)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.4.0).
+"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.5.0).
 
 Pure Python 3 standard library implementation combining OKF v0.3 theory with
 proven industry SDD & agent-verification patterns:
@@ -26,6 +26,7 @@ import argparse
 import datetime as dt
 import html
 import json
+import math
 import os
 import re
 import shlex
@@ -42,13 +43,14 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 ASSETS_DIR = SKILL_DIR / "assets"
 STAGES_DIR = ASSETS_DIR / "stages"
 LANGUAGES_DIR = ASSETS_DIR / "languages"
 FLOWS_DIR = ASSETS_DIR / "flows"
+UI_ASSETS_DIR = ASSETS_DIR / "ui"
 
 DEV_STAGES = ("G1", "G2", "G3", "G4", "P5", "P6", "P7", "P8", "P11")
 DEBUG_STAGES = ("O1", "O2")
@@ -4950,6 +4952,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    if not math.isfinite(args.stale_hours) or args.stale_hours <= 0:
+        return emit(
+            {"ok": False, "error": "--stale-hours must be a finite number > 0"}, bool(args.json), code=2
+        )
+    if args.port < 0 or args.port > 65535:
+        return emit({"ok": False, "error": "--port must be between 0 and 65535"}, bool(args.json), code=2)
+
+    script_dir_str = str(SCRIPT_DIR)
+    if script_dir_str not in sys.path:
+        sys.path.insert(0, script_dir_str)
+    import okf_flow_ui
+
+    try:
+        return okf_flow_ui.serve_ui(
+            sys.modules[__name__],
+            host=args.host,
+            port=int(args.port),
+            root=args.root,
+            registry=args.registry,
+            all_projects=bool(args.all_projects),
+            stale_hours=float(args.stale_hours),
+            open_browser=bool(args.open),
+            as_json=bool(args.json),
+        )
+    except OSError as exc:
+        return emit({"ok": False, "error": f"Failed to start UI server: {exc}"}, bool(args.json), code=2)
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
     schema = {
         "name": "okf-flow",
@@ -4988,6 +5019,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "clean",
             "projects",
             "board",
+            "ui",
             "guard",
             "hook-eval",
             "release",
@@ -5232,6 +5264,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_board.add_argument("--html", help="Export self-contained single-file HTML board to path")
     p_board.add_argument("--open", action="store_true", help="Export HTML board and open in default browser")
     p_board.set_defaults(func=cmd_board)
+
+    p_ui = sub.add_parser(
+        "ui",
+        help="Start local read-only Web console (127.0.0.1:8765) for Kanban, Config Overview & Doctor",
+    )
+    add_common(p_ui)
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_ui.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; 0 for ephemeral)")
+    p_ui.add_argument("--registry", help="Registry TOML path")
+    p_ui.add_argument(
+        "--all-projects",
+        action="store_true",
+        help="Aggregate all registered projects even when --root is set",
+    )
+    p_ui.add_argument(
+        "--stale-hours", type=float, default=24.0, help="Hours before marking a run stuck (default: 24)"
+    )
+    p_ui.add_argument("--open", action="store_true", help="Open Web console in default browser")
+    p_ui.set_defaults(func=cmd_ui)
 
     p_guard = sub.add_parser(
         "guard", help="Check whether an action, commit msg, branch, bash cmd, or SQL is permitted"

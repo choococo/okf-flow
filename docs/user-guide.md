@@ -238,3 +238,23 @@ $FLOW start gmv-check --flow sql-delivery --title "核对大促 GMV 统计口径
 $FLOW doctor
 $FLOW doctor --flow sql-delivery
 ```
+
+---
+
+## 十、本机只读 Web 控制台（`ui`）
+
+无需安装 Node.js 或构建工具，直接用纯 Python 标准库启动本地只读 Web 控制台（默认仅监听回环地址 `127.0.0.1:8765`）：
+
+```bash
+# 启动本地控制台并在浏览器打开（http://127.0.0.1:8765）
+$FLOW ui --open
+
+# 自定义端口或仅查看当前仓库
+$FLOW ui --port 8765
+$FLOW ui --root .okf-flow --port 8766
+```
+
+控制台内置三大实时视图（所有 HTTP 写入方法一律返回 `405`，环境变量严格脱敏，状态推进仍由 CLI/Agent 门禁控制）：
+1. **流程看板（`#/board`）**：跨项目实时看板、KPI 筛选、阶段条、搜索（快捷键 `/`）、30s 自动刷新与侧滑详情抽屉（支持直接预览 `run.md` / `g1-scope.md` / `g2-spec.md` / `p5-review.md` 等阶段产物并一键复制 CLI 推进命令）。
+2. **配置总览（`#/overview`）**：跨项目卡片 + 三栏主从视图（流程列表 → 操作序列与 5 态门禁 → 配置详情 / 原始 TOML / 脱敏 `profile.toml` + L0–L3 风险路由表）。
+3. **能力与环境（`#/capabilities`）**：实时执行 `doctor` 能力预检、按流程过滤及 `okf_brain` 状态检测，绝不展示任何明文密钥。

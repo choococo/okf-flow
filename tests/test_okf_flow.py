@@ -3,22 +3,27 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.parse import urlencode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLI_PATH = REPO_ROOT / "skills" / "okf-flow" / "scripts" / "okf_flow.py"
 STAGES_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "stages"
 LANGUAGES_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "languages"
 PROFILES_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "profiles"
+UI_DIR = REPO_ROOT / "skills" / "okf-flow" / "assets" / "ui"
 
 sys.path.insert(0, str(CLI_PATH.parent))
 import okf_flow  # noqa: E402
+import okf_flow_ui  # noqa: E402
 
 
 def run_cli(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> tuple[int, dict | str]:
@@ -70,6 +75,9 @@ class OkfFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         assert isinstance(data, dict)
         self.assertEqual(data["builtin_languages"], ["go", "java", "python", "typescript"])
+        self.assertIn("ui", data["commands"])
+        for ui_file in ("index.html", "styles.css", "app.js"):
+            self.assertTrue((UI_DIR / ui_file).is_file(), f"Missing UI asset: {ui_file}")
 
         # Every stage has a valid OKF playbook file
         for stage in okf_flow.DEV_STAGES + okf_flow.DEBUG_STAGES:
@@ -1315,6 +1323,350 @@ class OkfFlowTests(unittest.TestCase):
         self.assertEqual(rc_b, 0)
         assert isinstance(bdata, dict)
         self.assertEqual(bdata["stage_counts"]["S1"], 2)
+
+    def test_ui_server_endpoints_overview_board_run_doctor_and_static(self) -> None:
+        reg_path = Path(self.tmp.name) / "ui-registry.toml"
+        repo_a = Path(self.tmp.name) / "alpha-service"
+        repo_b = Path(self.tmp.name) / "beta-service"
+        repo_a.mkdir(parents=True, exist_ok=True)
+        repo_b.mkdir(parents=True, exist_ok=True)
+        root_a = repo_a / ".okf-flow"
+        root_b = repo_b / ".okf-flow"
+        reg_env = {"OKF_FLOW_REGISTRY": str(reg_path), "OKF_FLOW_NO_REGISTRY": "0"}
+
+        self.assertEqual(
+            run_cli(
+                "init-profile",
+                "--root",
+                str(root_a),
+                "--repo-dir",
+                str(repo_a),
+                "--mode",
+                "enterprise",
+                "--lang",
+                "python",
+                "--lang",
+                "typescript",
+                "--json",
+                cwd=repo_a,
+                env=reg_env,
+            )[0],
+            0,
+        )
+        # Append a custom capability and an accidental secret-like key in profile.toml to verify redaction
+        secret_in_profile = "ghp_0123456789ABCDEFabcdef123456"
+        with (root_a / "profile.toml").open("a", encoding="utf-8") as fh:
+            fh.write(
+                f'\napi_token = "{secret_in_profile}"\n\n'
+                "[capabilities.custom_ui_cap]\n"
+                'description = "Custom UI check"\n'
+                'check_cmd = "python3 --version"\n'
+                'required_env = ["OKF_UI_SECRET_ENV"]\n'
+                'hint = "Export OKF_UI_SECRET_ENV"\n'
+            )
+
+        # Add a custom SOP flow to Alpha Service
+        custom_flows_dir = root_a / "flows"
+        custom_flows_dir.mkdir(parents=True, exist_ok=True)
+        (custom_flows_dir / "incident-drill.toml").write_text(
+            '[flow]\nid = "incident-drill"\nname = "演练 SOP"\nkind = "sop"\n'
+            'description = "Custom drill flow"\nrequires = ["git", "custom_ui_cap"]\n\n'
+            '[[steps]]\nid = "S1"\nname = "准备"\ngate = "manual"\nwhen = "always"\n',
+            encoding="utf-8",
+        )
+
+        rc_start_a, start_a = run_cli(
+            "start",
+            "ui-task",
+            "--title",
+            "Build UI console",
+            "--flow",
+            "development",
+            "--risk",
+            "L2",
+            "--root",
+            str(root_a),
+            "--worktree",
+            str(repo_a),
+            "--json",
+            cwd=repo_a,
+            env=reg_env,
+        )
+        self.assertEqual(rc_start_a, 0)
+        assert isinstance(start_a, dict)
+
+        self.assertEqual(
+            run_cli(
+                "init-profile",
+                "--root",
+                str(root_b),
+                "--repo-dir",
+                str(repo_b),
+                "--mode",
+                "personal",
+                "--lang",
+                "go",
+                "--json",
+                cwd=repo_b,
+                env=reg_env,
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            run_cli(
+                "start",
+                "debug-check",
+                "--track",
+                "debug",
+                "--root",
+                str(root_b),
+                "--worktree",
+                str(repo_b),
+                "--json",
+                cwd=repo_b,
+                env=reg_env,
+            )[0],
+            0,
+        )
+
+        secret_env_val = "super_secret_ui_env_value_998877"
+        prev_env = os.environ.get("OKF_UI_SECRET_ENV")
+        os.environ["OKF_UI_SECRET_ENV"] = secret_env_val
+        server = okf_flow_ui.create_ui_server(
+            okf_flow,
+            host="127.0.0.1",
+            port=0,
+            registry=str(reg_path),
+            quiet=True,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+
+            def req(method: str, path: str) -> tuple[int, dict[str, str], bytes]:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request(method, path)
+                    resp = conn.getresponse()
+                    headers = {k.lower(): v for k, v in resp.getheaders()}
+                    body = resp.read()
+                    return resp.status, headers, body
+                finally:
+                    conn.close()
+
+            # Static assets + HEAD
+            st_idx, h_idx, b_idx = req("GET", "/")
+            self.assertEqual(st_idx, 200)
+            self.assertIn("text/html", h_idx["content-type"])
+            self.assertEqual(h_idx["x-content-type-options"], "nosniff")
+            self.assertIn(b"OKF Flow", b_idx)
+
+            st_head, _, b_head = req("HEAD", "/")
+            self.assertEqual(st_head, 200)
+            self.assertEqual(b_head, b"")
+
+            self.assertEqual(req("GET", "/styles.css")[0], 200)
+            self.assertEqual(req("GET", "/app.js")[0], 200)
+
+            # /api/health
+            st_h, h_h, b_h = req("GET", "/api/health")
+            self.assertEqual(st_h, 200)
+            self.assertEqual(h_h["cache-control"], "no-store")
+            health = json.loads(b_h.decode("utf-8"))
+            self.assertTrue(health["ok"])
+            self.assertTrue(health["read_only"])
+            self.assertEqual(health["version"], okf_flow.VERSION)
+            self.assertEqual(health["project_count"], 2)
+
+            # /api/board
+            st_b, _, b_b = req("GET", "/api/board?include_closed=1")
+            self.assertEqual(st_b, 200)
+            board = json.loads(b_b.decode("utf-8"))
+            self.assertEqual(board["summary"]["projects"], 2)
+            self.assertEqual(board["summary"]["active"], 2)
+            alpha_card = next(c for c in board["cards"] if c["run_id"] == start_a["run_id"])
+            self.assertEqual(alpha_card["project_id"], "alpha-service")
+
+            # /api/run
+            qs_run = urlencode({"project": "alpha-service", "run_id": start_a["run_id"]})
+            st_r, _, b_r = req("GET", f"/api/run?{qs_run}")
+            self.assertEqual(st_r, 200)
+            run_detail = json.loads(b_r.decode("utf-8"))
+            self.assertTrue(run_detail["ok"])
+            art_names = [a["name"] for a in run_detail["artifacts"]]
+            self.assertIn("run.md", art_names)
+            self.assertIn("g1-scope.md", art_names)
+            self.assertGreaterEqual(len(run_detail["commands"]), 3)
+
+            # /api/overview (custom flow + profile.toml redaction + normalized risk routing)
+            st_o, _, b_o = req("GET", "/api/overview")
+            self.assertEqual(st_o, 200)
+            raw_overview_text = b_o.decode("utf-8")
+            self.assertNotIn(secret_in_profile, raw_overview_text)
+            self.assertIn("***REDACTED***", raw_overview_text)
+            overview = json.loads(raw_overview_text)
+            self.assertEqual(overview["summary"]["projects"], 2)
+            alpha_ov = next(p for p in overview["projects"] if p["id"] == "alpha-service")
+            flow_ids = [f["id"] for f in alpha_ov["flows"]]
+            self.assertIn("development", flow_ids)
+            self.assertIn("incident-drill", flow_ids)
+            self.assertEqual(alpha_ov["flow_routing"]["levels"]["L0"], "development-lite")
+            self.assertEqual(alpha_ov["flow_routing"]["levels"]["L1"], "development-lite")
+            self.assertEqual(alpha_ov["flow_routing"]["levels"]["L2"], "development")
+            self.assertEqual(alpha_ov["flow_routing"]["levels"]["L3"], "development")
+            self.assertTrue(alpha_ov["flow_routing"]["escalate_on_sql"])
+
+            # /api/board?project=<project_id> filter consistency
+            st_bp, _, b_bp = req("GET", "/api/board?project=alpha-service&include_closed=1")
+            self.assertEqual(st_bp, 200)
+            bp_data = json.loads(b_bp.decode("utf-8"))
+            self.assertEqual(bp_data["summary"]["projects"], 1)
+            self.assertEqual(bp_data["projects"][0]["project_id"], "alpha-service")
+
+            # /api/doctor (strict env redaction + flow filter + all_projects preservation)
+            st_d, _, b_d = req("GET", "/api/doctor")
+            self.assertEqual(st_d, 200)
+            raw_doc_text = b_d.decode("utf-8")
+            self.assertNotIn(secret_env_val, raw_doc_text)
+            doc = json.loads(raw_doc_text)
+            self.assertEqual(len(doc["all_projects"]), 2)
+            alpha_doc = next(p for p in doc["projects"] if p["id"] == "alpha-service")
+            custom_cap = next(c for c in alpha_doc["capabilities"] if c["id"] == "custom_ui_cap")
+            self.assertTrue(custom_cap["ok"])
+            self.assertEqual(custom_cap["env_checks"], [{"name": "OKF_UI_SECRET_ENV", "present": True}])
+            self.assertIn("incident-drill", custom_cap["used_by_flows"])
+
+            st_df, _, b_df = req("GET", "/api/doctor?project=alpha-service&flow=incident-drill")
+            self.assertEqual(st_df, 200)
+            doc_f = json.loads(b_df.decode("utf-8"))
+            self.assertEqual(len(doc_f["projects"]), 1)
+            self.assertEqual(len(doc_f["all_projects"]), 2)
+
+            st_d404, _, _ = req("GET", "/api/doctor?project=alpha-service&flow=nonexistent-flow")
+            self.assertEqual(st_d404, 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+            if prev_env is None:
+                os.environ.pop("OKF_UI_SECRET_ENV", None)
+            else:
+                os.environ["OKF_UI_SECRET_ENV"] = prev_env
+
+    def test_ui_server_security_readonly_and_path_traversal(self) -> None:
+        reg_path = Path(self.tmp.name) / "sec-registry.toml"
+        reg_env = {"OKF_FLOW_REGISTRY": str(reg_path), "OKF_FLOW_NO_REGISTRY": "0"}
+        self.assertEqual(
+            run_cli(
+                "init-profile",
+                "--root",
+                str(self.root),
+                "--repo-dir",
+                str(self.repo),
+                "--json",
+                cwd=self.repo,
+                env=reg_env,
+            )[0],
+            0,
+        )
+
+        # CLI argument validation (including nan / inf)
+        self.assertEqual(run_cli("ui", "--stale-hours", "0", "--json")[0], 2)
+        self.assertEqual(run_cli("ui", "--stale-hours", "nan", "--json")[0], 2)
+        self.assertEqual(run_cli("ui", "--stale-hours", "inf", "--json")[0], 2)
+        self.assertEqual(run_cli("ui", "--port", "99999", "--json")[0], 2)
+        with self.assertRaises(ValueError):
+            okf_flow_ui.create_ui_server(
+                okf_flow, host="127.0.0.1", port=0, registry=str(reg_path), stale_hours=float("nan")
+            )
+        self.assertEqual(okf_flow_ui.format_server_url("::1", 8765), "http://[::1]:8765")
+
+        # Secret redaction regressions (triple quotes, mixed/escaped quotes, modern tokens)
+        tricky_toml = (
+            'api_token = """triple_secret_value_123"""\n'
+            "db_password = '''single_triple_secret_456'''\n"
+            'password = "pa\'ss\\"word789"\n'
+            "note = 'sk-proj-abcDEF1234567890_xyz and github_pat_11ABCDEF0123456789_xyz'\n"
+        )
+        redacted = okf_flow_ui.redact_toml_secrets(tricky_toml)
+        for leak in (
+            "triple_secret_value_123",
+            "single_triple_secret_456",
+            "word789",
+            "sk-proj-abcDEF1234567890_xyz",
+            "github_pat_11ABCDEF0123456789_xyz",
+        ):
+            self.assertNotIn(leak, redacted)
+
+        # Create a symlinked run.md pointing outside runs/ to test symlink containment
+        outside_file = Path(self.tmp.name) / "outside-secret.txt"
+        outside_file.write_text("OUTSIDE_SECRET_CONTENT", encoding="utf-8")
+        sym_run_dir = self.root / "runs" / "symlink-run"
+        sym_run_dir.mkdir(parents=True, exist_ok=True)
+        (sym_run_dir / "run.md").symlink_to(outside_file)
+
+        server = okf_flow_ui.create_ui_server(
+            okf_flow,
+            host="127.0.0.1",
+            port=0,
+            registry=str(reg_path),
+            quiet=True,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+
+            def req(
+                method: str, path: str, extra_headers: dict[str, str] | None = None
+            ) -> tuple[int, dict[str, str], bytes]:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request(method, path, headers=extra_headers or {})
+                    resp = conn.getresponse()
+                    headers = {k.lower(): v for k, v in resp.getheaders()}
+                    body = resp.read()
+                    return resp.status, headers, body
+                finally:
+                    conn.close()
+
+            # All non-GET/HEAD methods (including TRACE / PROPFIND) must return 405 JSON
+            for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "PROPFIND"):
+                st, hdrs, _ = req(method, "/api/board")
+                self.assertEqual(st, 405, f"{method} should return 405")
+                self.assertEqual(hdrs.get("allow"), "GET, HEAD")
+                self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+
+            # DNS rebinding Host header guard on loopback
+            st_host, _, _ = req("GET", "/api/health", extra_headers={"Host": "evil.example:8765"})
+            self.assertEqual(st_host, 403)
+
+            # Static path traversal must be blocked
+            for bad_path in (
+                "/../flows/development.toml",
+                "/%2e%2e/flows/development.toml",
+                "/..%5cflows/development.toml",
+            ):
+                st, _, body = req("GET", bad_path)
+                self.assertIn(st, (400, 403, 404))
+                self.assertNotIn(b"[flow]", body)
+
+            # Symlinked run.md escape must be blocked with 403
+            st_sym, _, b_sym = req("GET", "/api/run?project=sample-repo&run_id=symlink-run")
+            self.assertEqual(st_sym, 403)
+            self.assertNotIn(b"OUTSIDE_SECRET_CONTENT", b_sym)
+
+            # /api/run traversal & invalid parameters
+            self.assertEqual(req("GET", "/api/run?project=sample-repo&run_id=../profile.toml")[0], 400)
+            self.assertEqual(req("GET", "/api/run?project=unknown-proj&run_id=valid-id")[0], 404)
+            self.assertEqual(req("GET", "/api/board?stale_hours=-5")[0], 400)
+            self.assertEqual(req("GET", "/api/board?stale_hours=nan")[0], 400)
+            self.assertEqual(req("GET", "/api/does-not-exist")[0], 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
 
 if __name__ == "__main__":
