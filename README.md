@@ -31,6 +31,7 @@ Follows the open [Agent Skills (`agentskills.io`)](https://agentskills.io) stand
   - Works cleanly for **backend**, **frontend**, and **multi-module fullstack** repositories;
   - Project-specific hooks live in `profile.toml` while stage gates remain uniform across repos.
 - **Built-in GitHub Actions P8 release pipeline**: `gh-release plan | tag | watch | pr` (safe dry-run by default; validates green CI before opening PRs).
+- **Cross-tool global registry & zero-dependency Kanban board (`projects` / `board` / `finish` / `clean`)**: Aggregates runs across repos, worktrees, and AI tools (Codex, Antigravity, ZCode, Claude Code, Cursor, terminal) in `~/.okf-flow/registry.toml`; `board --open` exports a self-contained single-file HTML Kanban board with active/stuck/read-only KPIs, stage swimlanes, and copyable CLI actions.
 - **Code-level guardrails**: Blocks advancing with missing artifacts, unfilled `TODO` markers, or leaked secrets; blocks code edits in read-only stages; enforces read-only SQL validation (`SELECT`/`EXPLAIN` only) during test-data sampling and debugging.
 
 ---
@@ -60,6 +61,7 @@ python3 skills/okf-flow/scripts/okf_flow.py start order-timeout --title "Fix ord
 python3 skills/okf-flow/scripts/okf_flow.py next
 python3 skills/okf-flow/scripts/okf_flow.py check
 python3 skills/okf-flow/scripts/okf_flow.py advance --approved
+python3 skills/okf-flow/scripts/okf_flow.py board --open
 ```
 
 Run quality checks (`ruff`) and unit tests:

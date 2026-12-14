@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -20,10 +21,15 @@ sys.path.insert(0, str(CLI_PATH.parent))
 import okf_flow  # noqa: E402
 
 
-def run_cli(*args: str, cwd: Path | None = None) -> tuple[int, dict | str]:
+def run_cli(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> tuple[int, dict | str]:
+    merged_env = os.environ.copy()
+    merged_env.setdefault("OKF_FLOW_NO_REGISTRY", "1")
+    if env:
+        merged_env.update(env)
     proc = subprocess.run(
         [sys.executable, str(CLI_PATH), *args],
         cwd=str(cwd) if cwd else None,
+        env=merged_env,
         capture_output=True,
         text=True,
         check=False,
@@ -735,6 +741,211 @@ class OkfFlowTests(unittest.TestCase):
         assert isinstance(sb, dict)
         self.assertTrue(sb["updated_profile"])
         self.assertIn('okf_brain = "custom_brain"', (self.root / "profile.toml").read_text(encoding="utf-8"))
+
+    def test_global_project_registry_multi_repo_and_prune(self) -> None:
+        reg_file = Path(self.tmp.name) / "registry.toml"
+        reg_env = {"OKF_FLOW_NO_REGISTRY": "0", "OKF_FLOW_REGISTRY": str(reg_file)}
+
+        repo_a = Path(self.tmp.name) / "mall-be"
+        repo_b = Path(self.tmp.name) / "erp-be"
+        repo_a.mkdir()
+        repo_b.mkdir()
+        root_a = repo_a / ".okf-flow"
+        root_b = repo_b / ".okf-flow"
+
+        rc_a, _ = run_cli(
+            "init-profile",
+            "--root",
+            str(root_a),
+            "--repo-dir",
+            str(repo_a),
+            "--lang",
+            "python",
+            "--json",
+            env=reg_env,
+        )
+        rc_b, _ = run_cli(
+            "init-profile",
+            "--root",
+            str(root_b),
+            "--repo-dir",
+            str(repo_b),
+            "--mode",
+            "personal",
+            "--lang",
+            "go",
+            "--json",
+            env=reg_env,
+        )
+        self.assertEqual(rc_a, 0)
+        self.assertEqual(rc_b, 0)
+        self.assertTrue(reg_file.exists())
+
+        rc_list, data = run_cli("projects", "--registry", str(reg_file), "--json", env=reg_env)
+        self.assertEqual(rc_list, 0)
+        assert isinstance(data, dict)
+        self.assertEqual(data["count"], 2)
+        names = {p["name"] for p in data["projects"]}
+        self.assertEqual(names, {"mall-be", "erp-be"})
+
+        # Remove root_b directory and prune stale registry entries
+        import shutil
+
+        shutil.rmtree(root_b)
+        rc_prune, pruned = run_cli("projects", "--prune", "--registry", str(reg_file), "--json", env=reg_env)
+        self.assertEqual(rc_prune, 0)
+        assert isinstance(pruned, dict)
+        self.assertEqual(pruned["pruned"], 1)
+        self.assertEqual(pruned["remaining"], 1)
+
+        # Unregister remaining project by name
+        rc_unreg, unreg = run_cli(
+            "projects", "--unregister", "mall-be", "--registry", str(reg_file), "--json", env=reg_env
+        )
+        self.assertEqual(rc_unreg, 0)
+        assert isinstance(unreg, dict)
+        self.assertEqual(unreg["removed"], 1)
+        self.assertEqual(unreg["remaining"], 0)
+
+    def test_finish_and_clean_archive_and_purge(self) -> None:
+        run_cli("init-profile", "--root", str(self.root), "--repo-dir", str(self.repo), "--json")
+        _, started = run_cli(
+            "start", "stale-task", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
+        assert isinstance(started, dict)
+        run_id = started["run_id"]
+
+        # Explicitly finish the run
+        rc_fin, fin = run_cli(
+            "finish",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--status",
+            "cancelled",
+            "--reason",
+            "superseded by new spec",
+            "--json",
+        )
+        self.assertEqual(rc_fin, 0)
+        assert isinstance(fin, dict)
+        self.assertEqual(fin["status"], "cancelled")
+
+        # Dry-run clean lists the closed run without removing it
+        rc_dry, dry = run_cli("clean", "--root", str(self.root), "--closed", "--json")
+        self.assertEqual(rc_dry, 0)
+        assert isinstance(dry, dict)
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(dry["count"], 1)
+        self.assertTrue((self.root / "runs" / run_id).exists())
+
+        # Execute clean archives it into archive/
+        rc_exec, done = run_cli("clean", "--root", str(self.root), "--closed", "--execute", "--json")
+        self.assertEqual(rc_exec, 0)
+        assert isinstance(done, dict)
+        self.assertFalse(done["dry_run"])
+        self.assertEqual(done["count"], 1)
+        self.assertFalse((self.root / "runs" / run_id).exists())
+        self.assertTrue((self.root / "archive" / run_id / "run.md").exists())
+
+        # Start another run and test --purge
+        _, s2 = run_cli(
+            "start", "temp-task", "--root", str(self.root), "--worktree", str(self.repo), "--json"
+        )
+        assert isinstance(s2, dict)
+        rc_purge, purged = run_cli(
+            "clean", "--root", str(self.root), "--run", s2["run_id"], "--execute", "--purge", "--json"
+        )
+        self.assertEqual(rc_purge, 0)
+        assert isinstance(purged, dict)
+        self.assertEqual(purged["action"], "purge")
+        self.assertFalse((self.root / "runs" / s2["run_id"]).exists())
+
+    def test_board_cross_project_json_terminal_and_html_snapshot(self) -> None:
+        reg_file = Path(self.tmp.name) / "registry.toml"
+        reg_env = {"OKF_FLOW_NO_REGISTRY": "0", "OKF_FLOW_REGISTRY": str(reg_file)}
+
+        repo_a = Path(self.tmp.name) / "mall-be"
+        repo_b = Path(self.tmp.name) / "erp-be"
+        repo_a.mkdir()
+        repo_b.mkdir()
+        root_a = repo_a / ".okf-flow"
+        root_b = repo_b / ".okf-flow"
+
+        run_cli("init-profile", "--root", str(root_a), "--repo-dir", str(repo_a), "--json", env=reg_env)
+        run_cli("init-profile", "--root", str(root_b), "--repo-dir", str(repo_b), "--json", env=reg_env)
+
+        _, r1 = run_cli(
+            "start",
+            "confirm-share",
+            "--title",
+            "修复确认分享接口死锁",
+            "--root",
+            str(root_a),
+            "--worktree",
+            str(repo_a),
+            "--json",
+            env=reg_env,
+        )
+        _, r2 = run_cli(
+            "start",
+            "pay-502",
+            "--track",
+            "debug",
+            "--title",
+            "排查支付回调 502",
+            "--root",
+            str(root_b),
+            "--worktree",
+            str(repo_b),
+            "--json",
+            env=reg_env,
+        )
+        assert isinstance(r1, dict) and isinstance(r2, dict)
+
+        # Backdate r1 by 5 days to trigger critical stuck status
+        r1_md = Path(r1["run_dir"]) / "run.md"
+        meta, body = okf_flow.parse_frontmatter(r1_md.read_text(encoding="utf-8"))
+        meta["updated_at"] = "2025-01-01"
+        meta["updated_at_iso"] = "2025-01-01T10:00:00"
+        meta["stage"] = "G3"
+        r1_md.write_text(okf_flow.dump_frontmatter(meta, body), encoding="utf-8")
+
+        html_path = Path(self.tmp.name) / "board.html"
+        rc_b, board = run_cli(
+            "board",
+            "--registry",
+            str(reg_file),
+            "--html",
+            str(html_path),
+            "--json",
+            env=reg_env,
+        )
+        self.assertEqual(rc_b, 0)
+        assert isinstance(board, dict)
+        self.assertEqual(board["summary"]["projects"], 2)
+        self.assertEqual(board["summary"]["active"], 2)
+        self.assertEqual(board["summary"]["stuck"], 1)
+        self.assertEqual(board["summary"]["readonly"], 1)
+        self.assertEqual(board["stage_counts"]["G3"], 1)
+        self.assertEqual(board["stage_counts"]["O1"], 1)
+
+        # Verify self-contained HTML board content
+        self.assertTrue(html_path.exists())
+        html_text = html_path.read_text(encoding="utf-8")
+        self.assertIn("okf-flow 开发流程看板", html_text)
+        self.assertIn("修复确认分享接口死锁", html_text)
+        self.assertIn("排查支付回调 502", html_text)
+        self.assertIn("门禁 G1–G4", html_text)
+
+        # Verify terminal output mode works cleanly
+        rc_txt, txt = run_cli("board", "--registry", str(reg_file), "--project", "mall-be", env=reg_env)
+        self.assertEqual(rc_txt, 0)
+        assert isinstance(txt, str)
+        self.assertIn("修复确认分享接口死锁", txt)
+        self.assertIn("STUCK", txt)
+        self.assertNotIn("排查支付回调 502", txt)
 
 
 if __name__ == "__main__":

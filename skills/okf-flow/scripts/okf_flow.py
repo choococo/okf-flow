@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.2.0).
+"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.3.0).
 
 Pure Python 3 standard library implementation combining OKF v0.3 theory with
 proven industry SDD & agent-verification patterns:
@@ -9,6 +9,7 @@ proven industry SDD & agent-verification patterns:
 - Multi-platform Release / CI providers: `github` | `gitlab` | `jenkins` | `local` | `custom`
   (with `gh-release` preserved as a backward-compatible alias for `release`)
 - Dual-track deterministic stage machine (`G1..P11` dev track + `O1..O2` debug track)
+- Cross-tool Global Project Registry (`~/.okf-flow/registry.toml`) & Multi-Repo Kanban Board (`board` / `--html`)
 - Host lifecycle hook engine (`hook-eval` for Claude Code `PreToolUse`/`Stop` + `init-hooks`)
 - Code-level guardrails: read-only stage lock, read-only SQL check, `--no-verify` & force-push blocker, secret scan
 - OKF knowledge distillation output for `/okf-update` feedback loop
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -31,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +42,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 ASSETS_DIR = SKILL_DIR / "assets"
@@ -368,12 +371,19 @@ DANGEROUS_BASH_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 
+UTC_TZ = dt.timezone.utc  # noqa: UP017
+
+
 def today_str() -> str:
     return dt.date.today().isoformat()
 
 
+def now_utc() -> dt.datetime:
+    return dt.datetime.now(UTC_TZ)
+
+
 def now_iso() -> str:
-    return dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return now_utc().replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def slugify(text: str) -> str:
@@ -431,9 +441,18 @@ def load_toml_file(path: Path) -> dict[str, Any]:
         return tomllib.loads(text)
     root: dict[str, Any] = {}
     current: dict[str, Any] = root
+    pending_key: str | None = None
+    pending_buf = ""
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line:
+            continue
+        if pending_key is not None:
+            pending_buf += " " + line
+            if line.endswith("]"):
+                current[pending_key] = _parse_toml_scalar(pending_buf)
+                pending_key = None
+                pending_buf = ""
             continue
         if line.startswith("[[") and line.endswith("]]"):
             key = line[2:-2].strip()
@@ -451,7 +470,12 @@ def load_toml_file(path: Path) -> dict[str, Any]:
             continue
         if "=" in line:
             k, v = line.split("=", 1)
-            current[k.strip()] = _parse_toml_scalar(v)
+            val = v.strip()
+            if val.startswith("[") and not val.endswith("]"):
+                pending_key = k.strip()
+                pending_buf = val
+            else:
+                current[k.strip()] = _parse_toml_scalar(val)
     return root
 
 
@@ -1081,9 +1105,191 @@ def scaffold_stage_artifact(
 
 
 def append_run_log(run_dir: Path, run_meta: dict[str, Any], body: str, event: str) -> None:
+    ts = now_iso()
     run_meta["updated_at"] = today_str()
-    new_body = body.rstrip() + f"\n- `{now_iso()}` {event}\n"
+    run_meta["updated_at_iso"] = ts
+    new_body = body.rstrip() + f"\n- `{ts}` {event}\n"
     (run_dir / "run.md").write_text(dump_frontmatter(run_meta, new_body), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Global Cross-Tool Project Registry & Age/Staleness Helpers
+# ---------------------------------------------------------------------------
+
+
+def resolve_registry_path(registry_arg: str | None = None) -> Path:
+    if registry_arg:
+        return Path(registry_arg).expanduser().resolve()
+    env_reg = os.environ.get("OKF_FLOW_REGISTRY")
+    if env_reg:
+        return Path(env_reg).expanduser().resolve()
+    return (Path.home() / ".okf-flow" / "registry.toml").resolve()
+
+
+def load_registry(registry_path: Path | None = None) -> list[dict[str, Any]]:
+    path = registry_path or resolve_registry_path()
+    if not path.exists():
+        return []
+    try:
+        data = load_toml_file(path)
+    except Exception:
+        return []
+    raw_projects = data.get("projects")
+    if not isinstance(raw_projects, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen_roots: set[str] = set()
+    for item in raw_projects:
+        if not isinstance(item, dict):
+            continue
+        flow_root_str = str(item.get("flow_root") or "").strip()
+        if not flow_root_str:
+            continue
+        norm_root = str(Path(flow_root_str).expanduser().resolve())
+        if norm_root in seen_roots:
+            continue
+        seen_roots.add(norm_root)
+        langs = item.get("languages")
+        result.append(
+            {
+                "name": str(item.get("name") or Path(norm_root).parent.name),
+                "flow_root": norm_root,
+                "repo_dir": str(item.get("repo_dir") or Path(norm_root).parent),
+                "stack": str(item.get("stack") or "backend"),
+                "mode": str(item.get("mode") or "enterprise"),
+                "provider": str(item.get("provider") or "github"),
+                "languages": [str(x) for x in langs] if isinstance(langs, list) else ["python"],
+                "last_seen": str(item.get("last_seen") or ""),
+            }
+        )
+    return result
+
+
+def _toml_str(val: str) -> str:
+    return json.dumps(str(val), ensure_ascii=False)
+
+
+def _toml_str_list(items: list[str]) -> str:
+    return "[" + ", ".join(_toml_str(x) for x in items) + "]"
+
+
+def save_registry(projects: list[dict[str, Any]], registry_path: Path | None = None) -> Path:
+    path = registry_path or resolve_registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# okf-flow Global Cross-Tool Project Registry",
+        "# Automatically maintained by okf_flow.py across Codex / Antigravity / ZCode / Claude Code / dsh.",
+        "version = 1",
+        f"updated_at = {_toml_str(now_iso())}",
+        "",
+    ]
+    ordered = sorted(projects, key=lambda p: (str(p.get("name", "")).lower(), str(p.get("flow_root", ""))))
+    for proj in ordered:
+        langs = [str(x) for x in (proj.get("languages") or ["python"])]
+        lines.extend(
+            [
+                "[[projects]]",
+                f"name = {_toml_str(str(proj.get('name') or 'project'))}",
+                f"flow_root = {_toml_str(str(proj.get('flow_root') or ''))}",
+                f"repo_dir = {_toml_str(str(proj.get('repo_dir') or ''))}",
+                f"stack = {_toml_str(str(proj.get('stack') or 'backend'))}",
+                f"mode = {_toml_str(str(proj.get('mode') or 'enterprise'))}",
+                f"provider = {_toml_str(str(proj.get('provider') or 'github'))}",
+                f"languages = {_toml_str_list(langs)}",
+                f"last_seen = {_toml_str(str(proj.get('last_seen') or now_iso()))}",
+                "",
+            ]
+        )
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def register_project(
+    flow_root: Path,
+    repo_dir: Path | None = None,
+    profile: dict[str, Any] | None = None,
+    registry_path: Path | None = None,
+) -> dict[str, Any] | None:
+    if os.environ.get("OKF_FLOW_NO_REGISTRY") == "1":
+        return None
+    try:
+        resolved_root = flow_root.expanduser().resolve()
+        prof = profile if profile is not None else load_profile(resolved_root)
+        proj = prof.get("project", {})
+        wf = prof.get("_workflow", {})
+        rel = prof.get("release", {})
+        inferred_repo = repo_dir.expanduser().resolve() if repo_dir else resolved_root.parent
+        entry = {
+            "name": str(proj.get("name") or inferred_repo.name),
+            "flow_root": str(resolved_root),
+            "repo_dir": str(inferred_repo),
+            "stack": str(proj.get("stack") or "backend"),
+            "mode": str(wf.get("mode") or "enterprise"),
+            "provider": str(rel.get("provider") or "github"),
+            "languages": [str(x) for x in (proj.get("languages") or ["python"])],
+            "last_seen": now_iso(),
+        }
+        reg_path = registry_path or resolve_registry_path()
+        entries = load_registry(reg_path)
+        updated = False
+        for idx, existing in enumerate(entries):
+            if existing["flow_root"] == entry["flow_root"]:
+                entries[idx] = entry
+                updated = True
+                break
+        if not updated:
+            entries.append(entry)
+        save_registry(entries, reg_path)
+        return entry
+    except OSError:
+        return None
+
+
+def _parse_run_timestamp(meta: dict[str, Any], run_dir: Path | None = None) -> dt.datetime:
+    iso_val = str(meta.get("updated_at_iso") or "").strip()
+    if iso_val:
+        try:
+            parsed = dt.datetime.fromisoformat(iso_val.replace("Z", "+00:00"))
+            return parsed.astimezone(UTC_TZ) if parsed.tzinfo else parsed.replace(tzinfo=UTC_TZ)
+        except ValueError:
+            pass
+    date_val = str(meta.get("updated_at") or meta.get("created_at") or "").strip()
+    if date_val and date_val != today_str():
+        try:
+            return dt.datetime.strptime(date_val, "%Y-%m-%d").replace(tzinfo=UTC_TZ)
+        except ValueError:
+            pass
+    if run_dir is not None:
+        run_md = run_dir / "run.md"
+        if run_md.exists():
+            return dt.datetime.fromtimestamp(run_md.stat().st_mtime, tz=UTC_TZ)
+    if date_val:
+        try:
+            return dt.datetime.strptime(date_val, "%Y-%m-%d").replace(tzinfo=UTC_TZ)
+        except ValueError:
+            pass
+    return now_utc()
+
+
+def _format_age(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    if sec < 60:
+        return "<1m"
+    if sec < 3600:
+        return f"{sec // 60}m"
+    if sec < 86400:
+        hours = sec // 3600
+        mins = (sec % 3600) // 60
+        return f"{hours}h{mins:02d}m"
+    return f"{sec // 86400}d"
+
+
+def _classify_staleness(age_hours: float, stale_hours: float) -> str:
+    if age_hours < stale_hours:
+        return "fresh"
+    if age_hours < max(stale_hours * 3.0, 72.0):
+        return "warning"
+    return "critical"
 
 
 # ---------------------------------------------------------------------------
@@ -1288,6 +1494,7 @@ log_command = ""
 """
     profile_path.write_text(content.strip() + "\n", encoding="utf-8")
     update_root_index(flow_root)
+    register_project(flow_root, repo_dir=repo_dir)
 
     brain_setup: dict[str, Any] | None = None
     if args.with_brain:
@@ -1372,6 +1579,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         "okf_version": "0.3",
         "created_at": today_str(),
         "updated_at": today_str(),
+        "updated_at_iso": now_iso(),
         "tags": ["okf-flow", track, mode],
     }
 
@@ -1386,6 +1594,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     )
     (rdir / "run.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
     update_root_index(flow_root)
+    register_project(flow_root, repo_dir=worktree, profile=profile)
 
     return emit(
         {
@@ -1690,6 +1899,7 @@ def cmd_advance(args: argparse.Namespace) -> int:
         note += f": {args.note}"
     append_run_log(run_dir, meta, body, note)
     update_root_index(flow_root)
+    register_project(flow_root, profile=profile)
 
     return emit(
         {
@@ -1738,6 +1948,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
     art_path = scaffold_stage_artifact(run_dir, meta, "G1", extra_links=extra_links)
     append_run_log(run_dir, meta, body, f"Promoted `debug/{prev_stage}` -> `dev/G1` (linked debug evidence).")
     update_root_index(flow_root)
+    register_project(flow_root)
 
     return emit(
         {
@@ -2814,6 +3025,1023 @@ def cmd_setup_brain(args: argparse.Namespace) -> int:
     return emit(result, args.json, code=0)
 
 
+def cmd_finish(args: argparse.Namespace) -> int:
+    flow_root = resolve_flow_root(args.root)
+    try:
+        run_dir, meta, body = resolve_run(flow_root, args.run)
+    except LookupError as exc:
+        return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+
+    target_status = args.status
+    prev_status = str(meta.get("run_status") or meta.get("status") or "active")
+    meta["run_status"] = target_status
+    meta["status"] = "stable" if target_status == "completed" else "deprecated"
+    if target_status == "completed" and meta.get("track") == "debug":
+        meta["stage"] = "DONE"
+    reason = f": {args.reason}" if args.reason else ""
+    append_run_log(run_dir, meta, body, f"Closed run (`{prev_status}` -> `{target_status}`){reason}.")
+    update_root_index(flow_root)
+    register_project(flow_root)
+
+    return emit(
+        {
+            "ok": True,
+            "run_id": meta.get("run_id", run_dir.name),
+            "previous_status": prev_status,
+            "status": target_status,
+            "stage": meta.get("stage"),
+            "run_dir": str(run_dir),
+        },
+        args.json,
+        code=0,
+    )
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    flow_root = resolve_flow_root(args.root)
+    now = now_utc()
+    candidates: list[dict[str, Any]] = []
+
+    if args.run:
+        try:
+            run_dir, meta, _ = resolve_run(flow_root, args.run)
+        except LookupError as exc:
+            return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+        candidates.append(
+            {
+                "run_id": str(meta.get("run_id") or run_dir.name),
+                "title": str(meta.get("title") or ""),
+                "stage": str(meta.get("stage") or ""),
+                "status": str(meta.get("run_status") or meta.get("status") or "active"),
+                "dir": str(run_dir),
+            }
+        )
+    else:
+        for meta in list_runs(flow_root):
+            rdir = Path(meta["_dir"])
+            rstatus = str(meta.get("run_status") or meta.get("status") or "active")
+            ts = _parse_run_timestamp(meta, rdir)
+            age_days = max(0.0, (now - ts).total_seconds() / 86400.0)
+            matched = False
+            if args.older_than_days is not None:
+                if age_days >= float(args.older_than_days) and (args.include_active or rstatus != "active"):
+                    matched = True
+            elif rstatus != "active":
+                matched = True
+            if matched:
+                candidates.append(
+                    {
+                        "run_id": str(meta.get("run_id") or rdir.name),
+                        "title": str(meta.get("title") or ""),
+                        "stage": str(meta.get("stage") or ""),
+                        "status": rstatus,
+                        "age_days": round(age_days, 2),
+                        "dir": str(rdir),
+                    }
+                )
+
+    action = "purge" if args.purge else "archive"
+    if not args.execute:
+        return emit(
+            {
+                "ok": True,
+                "dry_run": True,
+                "action": action,
+                "count": len(candidates),
+                "candidates": candidates,
+                "hint": "Re-run with --execute to archive (or --execute --purge to permanently delete).",
+            },
+            args.json,
+            code=0,
+        )
+
+    archive_root = flow_root / "archive"
+    processed: list[dict[str, Any]] = []
+    for item in candidates:
+        src = Path(item["dir"])
+        if not src.exists():
+            continue
+        if args.purge:
+            shutil.rmtree(src)
+            processed.append({**item, "result": "purged"})
+        else:
+            archive_root.mkdir(parents=True, exist_ok=True)
+            dest = archive_root / src.name
+            if dest.exists():
+                suffix = dt.datetime.now().strftime("%H%M%S")
+                dest = archive_root / f"{src.name}-{suffix}"
+            shutil.move(str(src), str(dest))
+            processed.append({**item, "result": "archived", "archive_dir": str(dest)})
+
+    update_root_index(flow_root)
+    register_project(flow_root)
+    return emit(
+        {
+            "ok": True,
+            "dry_run": False,
+            "action": action,
+            "count": len(processed),
+            "processed": processed,
+        },
+        args.json,
+        code=0,
+    )
+
+
+def _summarize_root_counts(flow_root: Path, stale_hours: float, now: dt.datetime) -> dict[str, int]:
+    counts = {"active": 0, "stuck": 0, "readonly": 0, "closed": 0, "total": 0}
+    if not flow_root.exists():
+        return counts
+    for meta in list_runs(flow_root):
+        counts["total"] += 1
+        rstatus = str(meta.get("run_status") or meta.get("status") or "active")
+        if rstatus != "active":
+            counts["closed"] += 1
+            continue
+        counts["active"] += 1
+        if str(meta.get("track") or "dev") == "debug":
+            counts["readonly"] += 1
+        ts = _parse_run_timestamp(meta, Path(meta["_dir"]))
+        age_hours = max(0.0, (now - ts).total_seconds() / 3600.0)
+        if age_hours >= stale_hours:
+            counts["stuck"] += 1
+    return counts
+
+
+def cmd_projects(args: argparse.Namespace) -> int:
+    reg_path = resolve_registry_path(args.registry)
+
+    if args.register:
+        flow_root = resolve_flow_root(args.root)
+        repo_dir = Path(args.repo_dir).resolve() if args.repo_dir else flow_root.parent
+        entry = register_project(flow_root, repo_dir=repo_dir, registry_path=reg_path)
+        return emit(
+            {"ok": entry is not None, "registry_path": str(reg_path), "project": entry},
+            args.json,
+            code=0 if entry is not None else 1,
+        )
+
+    entries = load_registry(reg_path)
+
+    if args.unregister:
+        target = args.unregister.strip()
+        target_path = str(Path(target).expanduser().resolve()) if "/" in target or "\\" in target else ""
+        kept = [
+            p
+            for p in entries
+            if p["name"] != target and p["flow_root"] != target_path and p["repo_dir"] != target_path
+        ]
+        removed = len(entries) - len(kept)
+        save_registry(kept, reg_path)
+        return emit(
+            {"ok": True, "registry_path": str(reg_path), "removed": removed, "remaining": len(kept)},
+            args.json,
+            code=0,
+        )
+
+    if args.prune:
+        kept = [p for p in entries if Path(p["flow_root"]).exists()]
+        removed = len(entries) - len(kept)
+        save_registry(kept, reg_path)
+        return emit(
+            {"ok": True, "registry_path": str(reg_path), "pruned": removed, "remaining": len(kept)},
+            args.json,
+            code=0,
+        )
+
+    now = now_utc()
+    enriched: list[dict[str, Any]] = []
+    for p in entries:
+        froot = Path(p["flow_root"])
+        exists = froot.exists()
+        counts = _summarize_root_counts(froot, stale_hours=float(args.stale_hours), now=now)
+        enriched.append({**p, "exists": exists, **counts})
+
+    if args.json:
+        return emit(
+            {"ok": True, "registry_path": str(reg_path), "count": len(enriched), "projects": enriched},
+            True,
+            code=0,
+        )
+
+    print(f"okf-flow 全局项目注册表 ({reg_path}) · 共 {len(enriched)} 个项目")
+    if not enriched:
+        print("  （暂无已登记项目；运行 init-profile / start 或 projects --register 自动登记）")
+        return 0
+    for item in enriched:
+        mark = "OK" if item["exists"] else "MISSING"
+        langs = ",".join(item.get("languages") or [])
+        print(
+            f"  - [{mark}] {item['name']} ({item['mode']}/{item['stack']} · {langs}) "
+            f"| 在办:{item['active']} 卡住:{item['stuck']} 只读:{item['readonly']} 已归档:{item['closed']}"
+        )
+        print(f"      root: {item['flow_root']}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Cross-Project Kanban Board (Terminal + Self-Contained Single-File HTML)
+# ---------------------------------------------------------------------------
+
+
+def collect_board_data(
+    flow_roots: list[tuple[Path, dict[str, Any] | None]],
+    *,
+    project_filter: str | None = None,
+    stage_filter: str | None = None,
+    include_closed: bool = False,
+    stale_hours: float = 24.0,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    ref_now = (now.astimezone(UTC_TZ) if now.tzinfo else now.replace(tzinfo=UTC_TZ)) if now else now_utc()
+    local_now = ref_now.astimezone()
+    today = local_now.strftime("%Y-%m-%d")
+    stage_order = list(DEV_STAGES) + list(DEBUG_STAGES)
+    stage_counts: dict[str, int] = dict.fromkeys(stage_order, 0)
+
+    seen_roots: set[str] = set()
+    projects: list[dict[str, Any]] = []
+    cards: list[dict[str, Any]] = []
+    summary = {
+        "projects": 0,
+        "active": 0,
+        "stuck": 0,
+        "readonly": 0,
+        "updated_today": 0,
+        "closed": 0,
+        "total": 0,
+    }
+
+    for froot, reg_entry in flow_roots:
+        resolved = froot.expanduser().resolve()
+        key = str(resolved)
+        if key in seen_roots or not resolved.exists():
+            continue
+        seen_roots.add(key)
+
+        profile = load_profile(resolved)
+        proj_cfg = profile.get("project", {})
+        wf_cfg = profile.get("_workflow", {})
+        rel_cfg = profile.get("release", {})
+        proj_name = str(
+            (reg_entry.get("name") if reg_entry else "") or proj_cfg.get("name") or resolved.parent.name
+        )
+        repo_dir = str((reg_entry.get("repo_dir") if reg_entry else "") or resolved.parent)
+
+        if project_filter and project_filter.lower() not in proj_name.lower():
+            continue
+
+        proj_active = 0
+        proj_stuck = 0
+        proj_closed = 0
+
+        for meta in list_runs(resolved):
+            rdir = Path(meta["_dir"])
+            run_id = str(meta.get("run_id") or rdir.name)
+            stage = str(meta.get("stage") or "G1").upper()
+            rstatus = str(meta.get("run_status") or meta.get("status") or "active")
+            is_active = rstatus == "active"
+
+            if not is_active:
+                proj_closed += 1
+                summary["closed"] += 1
+                if not include_closed:
+                    continue
+
+            if stage_filter and stage != stage_filter.upper():
+                continue
+
+            ts = _parse_run_timestamp(meta, rdir)
+            age_seconds = max(0.0, (ref_now - ts).total_seconds())
+            age_hours = age_seconds / 3600.0
+            staleness = _classify_staleness(age_hours, stale_hours) if is_active else "closed"
+            is_stuck = is_active and age_hours >= stale_hours
+            track = str(meta.get("track") or ("debug" if stage in DEBUG_STAGES else "dev"))
+            is_readonly = is_active and track == "debug"
+            updated_date = str(meta.get("updated_at") or ts.strftime("%Y-%m-%d"))
+            is_updated_today = is_active and (updated_date == today or ts.strftime("%Y-%m-%d") == today)
+
+            if is_active:
+                proj_active += 1
+                summary["active"] += 1
+                if is_stuck:
+                    proj_stuck += 1
+                    summary["stuck"] += 1
+                if is_readonly:
+                    summary["readonly"] += 1
+                if is_updated_today:
+                    summary["updated_today"] += 1
+                if stage in stage_counts:
+                    stage_counts[stage] += 1
+            summary["total"] += 1
+
+            tag_val = str(meta.get("tag") or "")
+            pr_url = str(meta.get("pr_url") or "")
+            ci_status = str(meta.get("ci_status") or "")
+            release_badge = ""
+            if pr_url:
+                release_badge = "PR 已提"
+            elif tag_val:
+                release_badge = "仅测试已发布"
+
+            artifacts = sorted(p.name for p in rdir.glob("*.md") if p.name != "run.md")
+            cards.append(
+                {
+                    "run_id": run_id,
+                    "title": str(meta.get("title") or run_id),
+                    "project": proj_name,
+                    "flow_root": key,
+                    "repo_dir": repo_dir,
+                    "track": track,
+                    "mode": str(meta.get("mode") or wf_cfg.get("mode") or "enterprise"),
+                    "provider": str(meta.get("provider") or rel_cfg.get("provider") or "github"),
+                    "stage": stage,
+                    "stage_name": str(STAGE_META.get(stage, {}).get("name", stage)),
+                    "run_status": rstatus,
+                    "branch": str(meta.get("branch") or "HEAD"),
+                    "base_branch": str(meta.get("base_branch") or proj_cfg.get("base_branch") or "main"),
+                    "worktree": str(meta.get("worktree") or repo_dir),
+                    "stack": str(meta.get("stack") or proj_cfg.get("stack") or "backend"),
+                    "languages": [str(x) for x in (meta.get("languages") or proj_cfg.get("languages") or [])],
+                    "tag": tag_val,
+                    "ci_status": ci_status,
+                    "pr_url": pr_url,
+                    "release_badge": release_badge,
+                    "created_at": str(meta.get("created_at") or ""),
+                    "updated_at": updated_date,
+                    "updated_at_iso": ts.isoformat(timespec="seconds"),
+                    "age_seconds": int(age_seconds),
+                    "age_hours": round(age_hours, 2),
+                    "age_label": _format_age(age_seconds),
+                    "staleness": staleness,
+                    "is_stuck": is_stuck,
+                    "is_readonly": is_readonly,
+                    "is_updated_today": is_updated_today,
+                    "artifacts": artifacts,
+                    "run_md": str(rdir / "run.md"),
+                }
+            )
+
+        projects.append(
+            {
+                "name": proj_name,
+                "flow_root": key,
+                "repo_dir": repo_dir,
+                "stack": str(proj_cfg.get("stack") or "backend"),
+                "mode": str(wf_cfg.get("mode") or "enterprise"),
+                "provider": str(rel_cfg.get("provider") or "github"),
+                "languages": [str(x) for x in (proj_cfg.get("languages") or ["python"])],
+                "active": proj_active,
+                "stuck": proj_stuck,
+                "closed": proj_closed,
+            }
+        )
+
+    summary["projects"] = len(projects)
+    cards.sort(key=lambda c: (0 if c["run_status"] == "active" else 1, -c["age_seconds"], c["run_id"]))
+    return {
+        "ok": True,
+        "version": VERSION,
+        "generated_at": local_now.strftime("%Y-%m-%d %H:%M"),
+        "stale_hours": stale_hours,
+        "summary": summary,
+        "stage_counts": stage_counts,
+        "projects": projects,
+        "cards": cards,
+    }
+
+
+def render_board_terminal(board: dict[str, Any]) -> str:
+    s = board["summary"]
+    sc = board["stage_counts"]
+    lines = [
+        f"okf-flow 开发流程看板  (生成于 {board['generated_at']} · {s['projects']} 个项目)",
+        f"在办: {s['active']}  |  卡住(>={int(board['stale_hours'])}h): {s['stuck']}  |  "
+        f"只读(O1-O2): {s['readonly']}  |  今日更新: {s['updated_today']}  |  已归档: {s['closed']}",
+        "",
+        "门禁: "
+        + "  ".join(f"{st}({sc.get(st, 0)})" for st in ("G1", "G2", "G3", "G4"))
+        + "  >  交付: "
+        + "  ".join(f"{st}({sc.get(st, 0)})" for st in ("P5", "P6", "P7", "P8", "P11"))
+        + "  >  排查: "
+        + "  ".join(f"{st}({sc.get(st, 0)})" for st in ("O1", "O2")),
+        "-" * 96,
+    ]
+    cards = board["cards"]
+    if not cards:
+        lines.append("（当前无匹配任务；运行 `okf_flow.py start <slug>` 开始一个新任务）")
+        return "\n".join(lines)
+
+    order = [*list(DEV_STAGES), *list(DEBUG_STAGES), "DONE"]
+    by_stage: dict[str, list[dict[str, Any]]] = {}
+    for card in cards:
+        by_stage.setdefault(card["stage"], []).append(card)
+
+    for st in order:
+        group = by_stage.get(st)
+        if not group:
+            continue
+        st_name = STAGE_META.get(st, {}).get("name", st)
+        lines.append(f"[{st} {st_name}] ({len(group)})")
+        for c in group:
+            flags = []
+            if c["run_status"] != "active":
+                flags.append(c["run_status"].upper())
+            else:
+                if c["is_stuck"]:
+                    flags.append("STUCK")
+                if c["is_readonly"]:
+                    flags.append("READONLY")
+                if c["release_badge"]:
+                    flags.append(c["release_badge"])
+            flag_str = f" [{' · '.join(flags)}]" if flags else ""
+            lines.append(
+                f"  - {c['project']} | {c['title']} ({c['age_label']}){flag_str}\n"
+                f"      run: {c['run_id']}  branch: {c['branch']} -> {c['base_branch']}"
+            )
+    return "\n".join(lines)
+
+
+def render_board_html(board: dict[str, Any]) -> str:
+    safe_json = json.dumps(board, ensure_ascii=False).replace("</", "<\\/")
+    generated_at = html.escape(str(board.get("generated_at", "")))
+    cli_path_escaped = html.escape(str(Path(__file__).resolve()))
+    stage_meta_json = json.dumps(
+        {
+            "groups": [
+                {"id": "gate", "label": "门禁 G1–G4 (项目 .GATE)", "stages": ["G1", "G2", "G3", "G4"]},
+                {"id": "delivery", "label": "交付 P5–P11", "stages": ["P5", "P6", "P7", "P8", "P11"]},
+                {"id": "debug", "label": "只读排查 O1–O2", "stages": ["O1", "O2"]},
+            ],
+            "names": {k: v["name"] for k, v in STAGE_META.items()},
+            "cli_path": str(Path(__file__).resolve()),
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>okf-flow 开发流程看板 · {generated_at}</title>
+<style>
+  :root {{
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-muted: #f1f3f6;
+    --border: #e5e7eb;
+    --text: #111827;
+    --text-muted: #6b7280;
+    --text-subtle: #9ca3af;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --fresh: #cbd5e1;
+    --warning: #f59e0b;
+    --critical: #dc2626;
+    --readonly-bg: #eef2ff;
+    --readonly-fg: #4338ca;
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }}
+  [data-theme="dark"] {{
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-muted: #162033;
+    --border: #334155;
+    --text: #f1f5f9;
+    --text-muted: #94a3b8;
+    --text-subtle: #64748b;
+    --accent: #60a5fa;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --fresh: #475569;
+    --warning: #fbbf24;
+    --critical: #f87171;
+    --readonly-bg: rgba(99, 102, 241, 0.18);
+    --readonly-fg: #a5b4fc;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }}
+  .topbar {{
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px 10px;
+  }}
+  .header-row {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }}
+  .title-block {{ display: flex; align-items: baseline; gap: 10px; }}
+  .title-block h1 {{ margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }}
+  .gen-time {{ color: var(--text-muted); font-size: 12px; }}
+  .kpi-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }}
+  .kpi-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-muted);
+    color: var(--text);
+    cursor: pointer;
+    font-size: 12px;
+    transition: all 0.15s ease;
+  }}
+  .kpi-pill strong {{ font-weight: 700; }}
+  .kpi-pill.active {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }}
+  .kpi-pill.warn strong {{ color: var(--critical); }}
+  .controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+  .controls input, .controls select, .btn {{
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+  }}
+  .controls input {{ width: 190px; }}
+  .btn {{ cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }}
+  .btn:hover {{ border-color: var(--accent); }}
+  .stage-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }}
+  .stage-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+  }}
+  .stage-pill .cnt {{ color: var(--text-muted); font-weight: 600; }}
+  .stage-pill.active {{ border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }}
+  .stage-pill.empty {{ opacity: 0.55; }}
+  .stage-sep {{ color: var(--text-subtle); padding: 0 2px; font-weight: 600; }}
+  .board-wrap {{
+    display: flex;
+    gap: 20px;
+    padding: 16px 20px 28px;
+    overflow-x: auto;
+    align-items: flex-start;
+  }}
+  .lane-group {{ display: flex; flex-direction: column; gap: 8px; }}
+  .group-label {{
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    padding-left: 4px;
+  }}
+  .group-cols {{ display: flex; gap: 12px; align-items: flex-start; }}
+  .col {{
+    width: 248px;
+    min-width: 248px;
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+  }}
+  .col-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+    padding: 0 2px;
+    font-weight: 600;
+    font-size: 12px;
+  }}
+  .col-count {{
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 7px;
+  }}
+  .col-body {{ display: flex; flex-direction: column; gap: 8px; min-height: 44px; }}
+  .empty-hint {{ color: var(--text-subtle); font-size: 12px; text-align: center; padding: 14px 4px; }}
+  .card {{
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--fresh);
+    border-radius: 8px;
+    padding: 10px 11px;
+    box-shadow: var(--shadow);
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease;
+  }}
+  .card:hover {{ transform: translateY(-1px); border-color: var(--accent); }}
+  .card.warning {{ border-left-color: var(--warning); }}
+  .card.critical {{ border-left-color: var(--critical); }}
+  .card.closed {{ opacity: 0.65; border-left-style: dashed; }}
+  .card-title {{
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text);
+    margin-bottom: 6px;
+    word-break: break-word;
+  }}
+  .card-meta {{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+  }}
+  .proj-dot {{ width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }}
+  .age {{ margin-left: auto; font-variant-numeric: tabular-nums; }}
+  .badges {{ display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }}
+  .badge {{
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-muted);
+    color: var(--text-muted);
+  }}
+  .badge.readonly {{ background: var(--readonly-bg); color: var(--readonly-fg); border-color: transparent; }}
+  .badge.release {{ background: #ecfdf5; color: #047857; border-color: #a7f3d0; }}
+  .card-branch {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .drawer-backdrop {{
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.35);
+    display: none;
+    justify-content: flex-end;
+    z-index: 40;
+  }}
+  .drawer-backdrop.open {{ display: flex; }}
+  .drawer {{
+    width: min(460px, 94vw);
+    height: 100%;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    padding: 18px 20px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }}
+  .drawer-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }}
+  .drawer-head h2 {{ margin: 0; font-size: 15px; }}
+  .kv-grid {{ display: grid; grid-template-columns: 92px 1fr; gap: 6px 10px; font-size: 12px; }}
+  .kv-k {{ color: var(--text-muted); }}
+  .kv-v {{ word-break: break-all; }}
+  .cmd-box {{
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: var(--surface-muted);
+  }}
+  .cmd-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 5px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }}
+  .cmd-code {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin: 0;
+  }}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="header-row">
+      <div>
+        <div class="title-block">
+          <h1>okf-flow 开发流程看板</h1>
+          <span class="gen-time">生成于 {generated_at} · 跨工具静态只读快照</span>
+        </div>
+        <div class="kpi-row" id="kpi-row"></div>
+      </div>
+      <div class="controls">
+        <input id="search-input" type="search" placeholder="搜索需求 / 分支 / Run ID" />
+        <select id="project-select"><option value="">全部项目</option></select>
+        <select id="stage-select"><option value="">全部阶段</option></select>
+        <button class="btn" id="theme-toggle" type="button">深色/浅色</button>
+      </div>
+    </div>
+    <div class="stage-bar" id="stage-bar"></div>
+  </header>
+
+  <main class="board-wrap" id="board-wrap"></main>
+
+  <div class="drawer-backdrop" id="drawer-backdrop">
+    <aside class="drawer" id="drawer-content"></aside>
+  </div>
+
+  <script id="board-data" type="application/json">{safe_json}</script>
+  <script id="stage-meta" type="application/json">{stage_meta_json}</script>
+  <script>
+    const BOARD = JSON.parse(document.getElementById("board-data").textContent);
+    const META = JSON.parse(document.getElementById("stage-meta").textContent);
+    const CLI_PATH = META.cli_path || "{cli_path_escaped}";
+    const state = {{ q: "", project: "", stage: "", quick: "all" }};
+
+    function esc(s) {{
+      return String(s ?? "").replace(/[&<>"']/g, c => ({{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }}[c]));
+    }}
+    function projectColor(name) {{
+      let h = 0;
+      for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+      return `hsl(${{h}}, 62%, 48%)`;
+    }}
+    function shellQuote(s) {{
+      return "'" + String(s).replace(/'/g, "'\\''") + "'";
+    }}
+    function filteredCards() {{
+      const q = state.q.trim().toLowerCase();
+      return BOARD.cards.filter(c => {{
+        if (state.project && c.project !== state.project) return false;
+        if (state.stage && c.stage !== state.stage) return false;
+        if (state.quick === "active" && c.run_status !== "active") return false;
+        if (state.quick === "stuck" && !c.is_stuck) return false;
+        if (state.quick === "readonly" && !c.is_readonly) return false;
+        if (state.quick === "today" && !c.is_updated_today) return false;
+        if (q) {{
+          const hay = `${{c.title}} ${{c.run_id}} ${{c.branch}} ${{c.project}} ${{c.stage}}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }}
+        return true;
+      }});
+    }}
+    function renderKpis() {{
+      const s = BOARD.summary;
+      const items = [
+        ["all", "在办", s.active, false],
+        ["stuck", "卡住", s.stuck, s.stuck > 0],
+        ["readonly", "只读", s.readonly, false],
+        ["today", "今日更新", s.updated_today, false],
+      ];
+      const el = document.getElementById("kpi-row");
+      el.innerHTML = items.map(([key, label, val, warn]) =>
+        `<button type="button" class="kpi-pill ${{state.quick === key ? "active" : ""}} ${{warn ? "warn" : ""}}" data-quick="${{key}}">${{label}} <strong>${{val}}</strong></button>`
+      ).join("");
+      el.querySelectorAll(".kpi-pill").forEach(btn => {{
+        btn.addEventListener("click", () => {{
+          const k = btn.getAttribute("data-quick");
+          state.quick = state.quick === k ? "all" : k;
+          render();
+        }});
+      }});
+    }}
+    function renderStageBar(cards) {{
+      const counts = {{}};
+      cards.forEach(c => {{ counts[c.stage] = (counts[c.stage] || 0) + 1; }});
+      const bar = document.getElementById("stage-bar");
+      const chunks = [];
+      META.groups.forEach((g, idx) => {{
+        if (idx > 0) chunks.push(`<span class="stage-sep">›</span>`);
+        g.stages.forEach(st => {{
+          const cnt = counts[st] || 0;
+          const active = state.stage === st ? "active" : "";
+          const empty = cnt === 0 ? "empty" : "";
+          chunks.push(`<button type="button" class="stage-pill ${{active}} ${{empty}}" data-stage="${{st}}">${{st}} ${{esc(META.names[st] || st)}} <span class="cnt">${{cnt}}</span></button>`);
+        }});
+      }});
+      bar.innerHTML = chunks.join("");
+      bar.querySelectorAll(".stage-pill").forEach(btn => {{
+        btn.addEventListener("click", () => {{
+          const st = btn.getAttribute("data-stage");
+          state.stage = state.stage === st ? "" : st;
+          document.getElementById("stage-select").value = state.stage;
+          render();
+        }});
+      }});
+    }}
+    function openDrawer(card) {{
+      const rootArg = `--root ${{shellQuote(card.flow_root)}} --run ${{shellQuote(card.run_id)}}`;
+      const cmds = [
+        ["查看当前阶段与下一步 (next)", `python3 ${{shellQuote(CLI_PATH)}} next ${{rootArg}}`],
+        ["标记结束任务 (finish)", `python3 ${{shellQuote(CLI_PATH)}} finish ${{rootArg}}`],
+        ["归档清理任务 (clean)", `python3 ${{shellQuote(CLI_PATH)}} clean ${{rootArg}} --execute`],
+      ];
+      const drawer = document.getElementById("drawer-content");
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <div>
+            <h2>${{esc(card.title)}}</h2>
+            <div class="gen-time">${{esc(card.run_id)}} · ${{esc(card.stage)}} ${{esc(card.stage_name)}}</div>
+          </div>
+          <button class="btn" id="close-drawer" type="button">关闭</button>
+        </div>
+        <div class="kv-grid">
+          <div class="kv-k">项目</div><div class="kv-v">${{esc(card.project)}} (${{esc(card.stack)}} / ${{esc(card.mode)}})</div>
+          <div class="kv-k">分支</div><div class="kv-v"><code>${{esc(card.branch)}}</code> → <code>${{esc(card.base_branch)}}</code></div>
+          <div class="kv-k">状态 / 耗时</div><div class="kv-v">${{esc(card.run_status)}} · ${{esc(card.age_label)}} ${{card.is_stuck ? "(卡住)" : ""}}</div>
+          <div class="kv-k">更新时间</div><div class="kv-v">${{esc(card.updated_at_iso)}}</div>
+          <div class="kv-k">工作目录</div><div class="kv-v"><code>${{esc(card.worktree)}}</code></div>
+          <div class="kv-k">账本文件</div><div class="kv-v"><code>${{esc(card.run_md)}}</code></div>
+          <div class="kv-k">阶段产物</div><div class="kv-v">${{card.artifacts.length ? card.artifacts.map(a => `<code>${{esc(a)}}</code>`).join(" ") : "—"}}</div>
+          ${{card.tag ? `<div class="kv-k">Tag</div><div class="kv-v"><code>${{esc(card.tag)}}</code></div>` : ""}}
+          ${{card.pr_url ? `<div class="kv-k">PR / MR</div><div class="kv-v">${{esc(card.pr_url)}}</div>` : ""}}
+        </div>
+        <div style="font-weight:600;margin-top:4px;">跨工具快捷命令（复制到 Codex / Antigravity / ZCode / dsh 执行）</div>
+        ${{cmds.map(([label, cmd], i) => `
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>${{esc(label)}}</span>
+              <button class="btn copy-btn" type="button" data-idx="${{i}}">复制</button>
+            </div>
+            <pre class="cmd-code">${{esc(cmd)}}</pre>
+          </div>
+        `).join("")}}
+      `;
+      drawer.querySelector("#close-drawer").addEventListener("click", closeDrawer);
+      drawer.querySelectorAll(".copy-btn").forEach(btn => {{
+        btn.addEventListener("click", async () => {{
+          const idx = Number(btn.getAttribute("data-idx"));
+          try {{
+            await navigator.clipboard.writeText(cmds[idx][1]);
+            btn.textContent = "已复制";
+            setTimeout(() => {{ btn.textContent = "复制"; }}, 1400);
+          }} catch (_) {{}}
+        }});
+      }});
+      document.getElementById("drawer-backdrop").classList.add("open");
+    }}
+    function closeDrawer() {{
+      document.getElementById("drawer-backdrop").classList.remove("open");
+    }}
+    function renderBoard(cards) {{
+      const byStage = {{}};
+      cards.forEach(c => {{
+        byStage[c.stage] = byStage[c.stage] || [];
+        byStage[c.stage].push(c);
+      }});
+      const wrap = document.getElementById("board-wrap");
+      wrap.innerHTML = META.groups.map(group => `
+        <section class="lane-group">
+          <div class="group-label">${{esc(group.label)}}</div>
+          <div class="group-cols">
+            ${{group.stages.map(st => {{
+              const list = byStage[st] || [];
+              return `
+                <div class="col">
+                  <div class="col-head">
+                    <span>${{st}} ${{esc(META.names[st] || st)}}</span>
+                    <span class="col-count">${{list.length}}</span>
+                  </div>
+                  <div class="col-body">
+                    ${{list.length === 0 ? `<div class="empty-hint">暂无任务</div>` : list.map(c => {{
+                      const badges = [];
+                      if (c.is_readonly) badges.push(`<span class="badge readonly">只读</span>`);
+                      if (c.release_badge) badges.push(`<span class="badge release">${{esc(c.release_badge)}}</span>`);
+                      if (c.mode === "personal") badges.push(`<span class="badge">personal</span>`);
+                      if (c.run_status !== "active") badges.push(`<span class="badge">${{esc(c.run_status)}}</span>`);
+                      return `
+                        <article class="card ${{esc(c.staleness)}}" data-key="${{esc(c.flow_root + "::" + c.run_id)}}">
+                          <div class="card-title">${{esc(c.title)}}</div>
+                          <div class="card-meta">
+                            <span class="proj-dot" style="background:${{projectColor(c.project)}}"></span>
+                            <span>${{esc(c.project)}}</span>
+                            <span class="age">${{esc(c.age_label)}}</span>
+                          </div>
+                          ${{badges.length ? `<div class="badges">${{badges.join("")}}</div>` : ""}}
+                          <div class="card-branch" title="${{esc(c.branch)}}">${{esc(c.branch)}}</div>
+                        </article>
+                      `;
+                    }}).join("")}}
+                  </div>
+                </div>
+              `;
+            }}).join("")}}
+          </div>
+        </section>
+      `).join("");
+      const cardMap = new Map(cards.map(c => [c.flow_root + "::" + c.run_id, c]));
+      wrap.querySelectorAll(".card").forEach(el => {{
+        el.addEventListener("click", () => {{
+          const c = cardMap.get(el.getAttribute("data-key"));
+          if (c) openDrawer(c);
+        }});
+      }});
+    }}
+    function render() {{
+      renderKpis();
+      const cards = filteredCards();
+      renderStageBar(cards);
+      renderBoard(cards);
+    }}
+    function init() {{
+      const pSel = document.getElementById("project-select");
+      BOARD.projects.forEach(p => {{
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = `${{p.name}} (${{p.active}})`;
+        pSel.appendChild(opt);
+      }});
+      const sSel = document.getElementById("stage-select");
+      META.groups.forEach(g => g.stages.forEach(st => {{
+        const opt = document.createElement("option");
+        opt.value = st;
+        opt.textContent = `${{st}} ${{META.names[st] || st}}`;
+        sSel.appendChild(opt);
+      }}));
+      document.getElementById("search-input").addEventListener("input", e => {{ state.q = e.target.value; render(); }});
+      pSel.addEventListener("change", e => {{ state.project = e.target.value; render(); }});
+      sSel.addEventListener("change", e => {{ state.stage = e.target.value; render(); }});
+      document.getElementById("drawer-backdrop").addEventListener("click", e => {{
+        if (e.target.id === "drawer-backdrop") closeDrawer();
+      }});
+      document.addEventListener("keydown", e => {{ if (e.key === "Escape") closeDrawer(); }});
+      document.getElementById("theme-toggle").addEventListener("click", () => {{
+        const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+      }});
+      render();
+    }}
+    init();
+  </script>
+</body>
+</html>
+"""
+
+
+def cmd_board(args: argparse.Namespace) -> int:
+    reg_path = resolve_registry_path(args.registry)
+    flow_roots: list[tuple[Path, dict[str, Any] | None]] = []
+
+    if args.root and not args.all_projects:
+        flow_roots.append((resolve_flow_root(args.root), None))
+    else:
+        for entry in load_registry(reg_path):
+            flow_roots.append((Path(entry["flow_root"]), entry))
+        local_root = resolve_flow_root(args.root)
+        if local_root.exists():
+            flow_roots.append((local_root, None))
+
+    board = collect_board_data(
+        flow_roots,
+        project_filter=args.project,
+        stage_filter=args.stage,
+        include_closed=bool(args.include_closed),
+        stale_hours=float(args.stale_hours),
+    )
+
+    html_out_path = ""
+    if args.html or args.open:
+        target_html = (
+            Path(args.html).expanduser().resolve()
+            if args.html
+            else (reg_path.parent / "board.html").resolve()
+        )
+        target_html.parent.mkdir(parents=True, exist_ok=True)
+        target_html.write_text(render_board_html(board), encoding="utf-8")
+        html_out_path = str(target_html)
+        board["html_path"] = html_out_path
+        if args.open:
+            webbrowser.open(target_html.as_uri())
+
+    if args.json:
+        return emit(board, True, code=0)
+
+    print(render_board_terminal(board))
+    if html_out_path:
+        print(f"\nHTML 看板已生成: {html_out_path}")
+    return 0
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
     schema = {
         "name": "okf-flow",
@@ -2843,6 +4071,10 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "verify-spec",
             "advance",
             "promote",
+            "finish",
+            "clean",
+            "projects",
+            "board",
             "guard",
             "hook-eval",
             "release",
@@ -2999,6 +4231,69 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_prom)
     p_prom.add_argument("--run", help="Run ID")
     p_prom.set_defaults(func=cmd_promote)
+
+    p_finish = sub.add_parser("finish", help="Explicitly close a run (completed / cancelled / archived)")
+    add_common(p_finish)
+    p_finish.add_argument("--run", help="Run ID")
+    p_finish.add_argument(
+        "--status", choices=["completed", "cancelled", "archived"], default="completed", help="Closing status"
+    )
+    p_finish.add_argument("--reason", help="Optional closeout note")
+    p_finish.set_defaults(func=cmd_finish)
+
+    p_clean = sub.add_parser("clean", help="Archive or purge closed/stale runs (dry-run by default)")
+    add_common(p_clean)
+    p_clean.add_argument("--run", help="Specific Run ID to archive/purge")
+    p_clean.add_argument("--closed", action="store_true", help="Select all non-active runs (default)")
+    p_clean.add_argument("--older-than-days", type=float, help="Select runs idle for >= N days")
+    p_clean.add_argument(
+        "--include-active", action="store_true", help="Allow --older-than-days to include active runs"
+    )
+    p_clean.add_argument("--execute", action="store_true", help="Actually move runs to archive/ (or purge)")
+    p_clean.add_argument(
+        "--purge", action="store_true", help="Permanently delete instead of moving to archive/"
+    )
+    p_clean.set_defaults(func=cmd_clean)
+
+    p_proj = sub.add_parser(
+        "projects", help="Manage global cross-tool project registry (~/.okf-flow/registry.toml)"
+    )
+    add_common(p_proj)
+    p_proj.add_argument(
+        "--registry", help="Registry TOML path (default: $OKF_FLOW_REGISTRY or ~/.okf-flow/registry.toml)"
+    )
+    p_proj.add_argument(
+        "--register", action="store_true", help="Explicitly register --root / current project"
+    )
+    p_proj.add_argument("--repo-dir", help="Repo directory override when using --register")
+    p_proj.add_argument("--unregister", help="Remove a project by name or path")
+    p_proj.add_argument(
+        "--prune", action="store_true", help="Remove entries whose flow_root no longer exists"
+    )
+    p_proj.add_argument(
+        "--stale-hours", type=float, default=24.0, help="Hours threshold for stuck count (default: 24)"
+    )
+    p_proj.set_defaults(func=cmd_projects)
+
+    p_board = sub.add_parser(
+        "board", help="Cross-project Kanban board (terminal summary + optional single-file HTML snapshot)"
+    )
+    add_common(p_board)
+    p_board.add_argument("--registry", help="Registry TOML path")
+    p_board.add_argument(
+        "--all-projects",
+        action="store_true",
+        help="Aggregate all registered projects even when --root is set",
+    )
+    p_board.add_argument("--project", help="Filter by project name substring")
+    p_board.add_argument("--stage", help="Filter by stage (e.g. G3, P5, O1)")
+    p_board.add_argument("--include-closed", action="store_true", help="Include completed/cancelled runs")
+    p_board.add_argument(
+        "--stale-hours", type=float, default=24.0, help="Hours before marking a run stuck (default: 24)"
+    )
+    p_board.add_argument("--html", help="Export self-contained single-file HTML board to path")
+    p_board.add_argument("--open", action="store_true", help="Export HTML board and open in default browser")
+    p_board.set_defaults(func=cmd_board)
 
     p_guard = sub.add_parser(
         "guard", help="Check whether an action, commit msg, branch, bash cmd, or SQL is permitted"

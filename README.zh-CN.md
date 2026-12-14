@@ -7,7 +7,7 @@
 
 [English](./README.md) | **中文**
 
-> **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.2.0）** —— 融合个人轻量 / 公司严控双模式（必选与可选阶段裁剪）、AC 需求完整度自动核对、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线（GitHub / GitLab / Jenkins / Local / Custom）与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
+> **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.3.0）** —— 融合个人轻量 / 公司严控双模式（必选与可选阶段裁剪）、AC 需求完整度自动核对、跨工具全局看板（终端 + 单文件静态 HTML）、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线（GitHub / GitLab / Jenkins / Local / Custom）与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
 
 完全遵循开放的 [Agent Skills (`agentskills.io`)](https://agentskills.io) 标准，纯 Python 3 标准库零依赖，支持 **Claude Code、Codex、Antigravity、WorkBuddy、CodeBuddy、ZCode** 开箱即用，并与 `okf-skill` / `okf-memory` / `okf-graph` 原生协议互通。
 
@@ -40,6 +40,9 @@
   - 在 `G1`/`G2` 声明 `AC-01`、`AC-02`...，`verify-spec` 与 `P5`/`P7`/`P8` 门禁代码级核查每条需求是否均已映射且无 `GAP`，漏一条直接阻断推进并自动生成 PR/MR 验收矩阵。
 - **多平台发布与 CI 流水线（不绑定 GitHub）**：
   - `release plan | tag | watch | pr`（兼容旧命令 `gh-release`）统一支持 **`github`（`gh`）、`gitlab`（`glab`）、`jenkins`、`local`、`custom`**，并在 `assets/ci/` 提供可选的 GitHub Actions / GitLab CI / Jenkins 门禁模板。
+- **跨工具全局注册表与零依赖看板（`projects` / `board` / `finish` / `clean`）**：
+  - 自动维护 `~/.okf-flow/registry.toml`，把你在 **Codex / Antigravity / ZCode / Claude Code / Cursor / dsh** 等不同工具与多仓库/多 worktree 中推进的任务自动汇总；
+  - `board` 一键查看全局「在办 / 卡住 / 只读 / 今日更新」与阶段泳道，支持 `--html` / `--open` 生成零 Node 依赖的自包含单文件 HTML 看板（含超时告警条、搜索筛选、详情抽屉与一键复制快捷命令）。
 - **代码级门禁与宿主 Hook 硬拦截**：
   - `init-hooks --write` 一键生成 `PreToolUse` / `Stop` Hook，调用 `hook-eval` 拦截只读阶段改代码、`--no-verify`、强推/直推受保护分支、非只读 SQL 与未过门禁就提前收工。
 
@@ -128,6 +131,13 @@ $FLOW distill
 # 9. 启动只读排查任务并在需要修代码时升级为开发任务
 $FLOW start pay-502 --track debug --title "排查支付回调 502"
 $FLOW promote
+
+# 10. 跨项目 / 跨工具全局看板（终端总览 + 单文件静态 HTML 看板）与任务清理
+$FLOW projects
+$FLOW board
+$FLOW board --open
+$FLOW finish --reason "已完成或废弃"
+$FLOW clean --closed --execute
 ```
 
 ---

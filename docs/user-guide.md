@@ -190,3 +190,30 @@ $FLOW distill --write-journal
 # 第 4 步（可选）：运行 /okf-update 把高价值踩坑升格为正式 gotchas/*.md 并绑定 code_refs
 # 下次修改同一模块代码时，G1/P5 会自动召回这些历史经验！
 ```
+
+---
+
+## 八、多仓库 / 多 AI 工具全局看板与任务清理
+
+不管你在 **Codex、Antigravity、ZCode、Claude Code、Cursor 还是 `dsh` 终端**里开任务，`okf_flow.py` 都会自动把仓库登记到全局注册表 `~/.okf-flow/registry.toml`（可用 `OKF_FLOW_REGISTRY` 覆盖），一条命令总览所有仓库进度：
+
+```bash
+# 查看已登记的全部项目及在办/卡住/只读数量
+$FLOW projects
+
+# 清理已经不存在的废弃项目登记
+$FLOW projects --prune
+
+# 在终端查看跨项目阶段看板（默认超过 24h 未更新标为 STUCK）
+$FLOW board
+$FLOW board --project mall-be --stale-hours 12
+
+# 生成零依赖单文件静态 HTML 看板并在浏览器打开（支持搜索、项目/阶段筛选、卡住告警条与一键复制命令）
+$FLOW board --open
+$FLOW board --html ~/.okf-flow/board.html
+
+# 显式结束不再推进的任务（如只读排查结单或废弃分支），并安全归档到 archive/
+$FLOW finish --run <run-id> --status cancelled --reason "需求变更"
+$FLOW clean --closed              # 默认 dry-run 预览
+$FLOW clean --closed --execute    # 真正归档到 .okf-flow/archive/
+```
