@@ -20,6 +20,18 @@ Follows the open [Agent Skills (`agentskills.io`)](https://agentskills.io) stand
   <img alt="okf-flow Technical Architecture & Workflow" src="./docs/architecture.png" width="100%">
 </picture>
 
+## Local Read-Only Web Console (`okf-flow ui`)
+
+Zero Node.js runtime dependency — run `python3 skills/okf-flow/scripts/okf_flow.py ui --open` to launch the local read-only console (`http://127.0.0.1:8765`) uniting a 4-phase zero-scroll Kanban board, 3-column Config Overview (flow pipeline rail + 5-state gates + TOML viewer), and redacted Capability & Environment (`doctor`) center:
+
+| Config Overview (Multi-Flow & L0–L3 Routing) |
+| :---: |
+| ![okf-flow UI Config Overview](./docs/ui-overview.png) |
+
+| 4-Phase Kanban Board (Zero Horizontal Scroll) | Capabilities & Environment (`doctor`, Redacted) |
+| :---: | :---: |
+| ![okf-flow UI Kanban Board](./docs/ui-board.png) | ![okf-flow UI Capabilities](./docs/ui-capabilities.png) |
+
 ## Highlights
 
 - **Dual-track deterministic stage machine**:

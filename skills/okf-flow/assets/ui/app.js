@@ -20,10 +20,31 @@
     O2: "结论",
   };
 
-  const PROJ_DOT_COLORS = ["#1d6f67", "#2563eb", "#d97706", "#7c3aed", "#db2777", "#0891b2"];
+  const PHASE_COLUMNS = [
+    { id: "plan", title: "需求与方案", sub: "G1 · G2", dot: "dot-manual", stages: ["G1", "G2"] },
+    { id: "build", title: "编码与单测", sub: "G3 · G4", dot: "dot-auto", stages: ["G3", "G4"] },
+    { id: "verify", title: "评审与验证", sub: "P5 · P6 · P7", dot: "dot-conditional", stages: ["P5", "P6", "P7"] },
+    {
+      id: "ship",
+      title: "发布与排查",
+      sub: "P8 · P11 · O1–O2 · SOP",
+      dot: "dot-on_demand",
+      stages: ["P8", "P11", "O1", "O2"],
+      catchAll: true,
+    },
+  ];
+
+  const ICONS = {
+    search: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>`,
+    chevronDown: `<svg class="ui-select-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`,
+    check: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+    shield: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/></svg>`,
+    copy: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    arrowLeft: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`,
+  };
 
   const state = {
-    tab: "board",
+    tab: "overview",
     mountedTab: "",
     autoRefresh: false,
     autoTimer: null,
@@ -31,6 +52,7 @@
     // Board state
     boardData: null,
     boardKpi: "active", // active | stuck | readonly | today | closed
+    boardLayout: "columns", // columns | list
     boardSearch: "",
     boardProject: "",
     boardStage: "",
@@ -76,7 +98,7 @@
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => el.classList.add("hidden"), 2200);
+    showToast._timer = setTimeout(() => el.classList.add("hidden"), 2000);
   }
 
   async function copyText(text, label) {
@@ -93,7 +115,7 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      showToast(`已复制${label ? "：" + label : ""}`);
+      showToast(`已复制${label ? " " + label : ""}`);
     } catch {
       showToast("复制失败，请手动选中复制");
     }
@@ -108,46 +130,92 @@
     return data;
   }
 
-  function projectColor(name) {
-    let hash = 0;
-    const str = String(name || "");
-    for (let i = 0; i < str.length; i++) {
-      hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
-    }
-    return PROJ_DOT_COLORS[hash % PROJ_DOT_COLORS.length];
-  }
-
-  function gateBadgeHtml(gateType, gateLabel) {
+  function gateInlineHtml(gateType, gateLabel) {
     const safeType = escapeHtml(gateType || "auto");
     const safeLabel = escapeHtml(gateLabel || gateType || "自动通过");
-    return `<span class="badge gate-${safeType}"><span class="gate-dot"></span>${safeLabel}</span>`;
+    return `<span class="gate-pill gate-${safeType}"><span class="s-dot dot-${safeType}"></span><span>${safeLabel}</span></span>`;
+  }
+
+  function stalenessDotClass(staleness) {
+    if (staleness === "stuck") return "dot-fail";
+    if (staleness === "aging") return "dot-warn";
+    if (staleness === "closed") return "dot-muted";
+    return "dot-ok";
   }
 
   function flowIconSvg(flow) {
     if (flow.kind === "debug") {
-      return `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="9" cy="9" r="5.5"/><path d="m13.3 13.3 3.5 3.5" stroke-linecap="round"/></svg>`;
+      return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>`;
     }
     if (flow.kind === "sop") {
-      return `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="10" cy="5.5" rx="5.5" ry="2.3"/><path d="M4.5 5.5v9c0 1.3 2.5 2.3 5.5 2.3s5.5-1 5.5-2.3v-9"/><path d="M4.5 10c0 1.3 2.5 2.3 5.5 2.3s5.5-1 5.5-2.3"/></svg>`;
+      return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.66 3.13 3 7 3s7-1.34 7-3V5"/><path d="M5 12c0 1.66 3.13 3 7 3s7-1.34 7-3"/></svg>`;
     }
     if (String(flow.id || "").includes("lite")) {
-      return `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M11 2.5 5 11h5l-1 6.5 6-8.5h-5l1-6.5Z" stroke-linejoin="round"/></svg>`;
+      return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
     }
-    return `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="7" r="2"/><circle cx="6" cy="15" r="2"/><path d="M6 7v6M14 9c0 3-4 2-8 4" stroke-linecap="round"/></svg>`;
+    return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
   }
 
-  function projectWaveSvg(isActive, toneIdx) {
-    const sunColors = ["#e2b068", "#d7a078", "#89abc6", "#7eb39c", "#a792c4"];
-    const fill1 = isActive ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.05)";
-    const fill2 = isActive ? "rgba(255,255,255,0.13)" : "rgba(15,23,42,0.09)";
-    const sun = isActive ? "#d8a45c" : sunColors[(toneIdx + 1) % sunColors.length];
+  /* ==================== CUSTOM POPOVER SELECT ==================== */
+  function closeAllSelects(exceptEl = null) {
+    document.querySelectorAll(".ui-select.open").forEach((el) => {
+      if (el !== exceptEl) {
+        el.classList.remove("open");
+        const menu = el.querySelector(".ui-select-menu");
+        if (menu) menu.classList.add("hidden");
+        const btn = el.querySelector(".ui-select-trigger");
+        if (btn) btn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  function renderSelectHtml({ id, value, options, ariaLabel }) {
+    const active = options.find((o) => o.value === value) || options[0] || { value: "", label: "" };
     return `
-      <svg class="proj-card-bg" viewBox="0 0 320 120" preserveAspectRatio="none" aria-hidden="true">
-        <circle cx="246" cy="40" r="14" fill="${sun}" opacity="${isActive ? "0.78" : "0.62"}" />
-        <path d="M0 92 Q68 62 142 84 T320 74 L320 120 L0 120 Z" fill="${fill1}" />
-        <path d="M0 105 Q102 74 202 96 T320 88 L320 120 L0 120 Z" fill="${fill2}" />
-      </svg>
+      <div class="ui-select" id="${escapeHtml(id)}">
+        <button type="button" class="ui-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="${escapeHtml(ariaLabel || "")}">
+          <span class="ui-select-label">${escapeHtml(active.label)}</span>
+          ${ICONS.chevronDown}
+        </button>
+        <div class="ui-select-menu hidden" role="listbox">
+          ${options
+            .map(
+              (o) => `
+                <button type="button" class="ui-select-option ${o.value === value ? "selected" : ""}" role="option" aria-selected="${o.value === value ? "true" : "false"}" data-opt-value="${escapeHtml(o.value)}">
+                  <span>${escapeHtml(o.label)}</span>
+                  ${o.meta != null ? `<span class="ui-select-option-meta">${escapeHtml(o.meta)}</span>` : o.value === value ? ICONS.check : ""}
+                </button>
+              `
+            )
+            .join("")}
+        </div>
+      </div>
     `;
+  }
+
+  function bindSelect(id, onChange) {
+    const root = $(id);
+    if (!root) return;
+    const trigger = root.querySelector(".ui-select-trigger");
+    const menu = root.querySelector(".ui-select-menu");
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !root.classList.contains("open");
+      closeAllSelects(willOpen ? root : null);
+      root.classList.toggle("open", willOpen);
+      menu.classList.toggle("hidden", !willOpen);
+      trigger.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+
+    root.querySelectorAll(".ui-select-option").forEach((optBtn) => {
+      optBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nextVal = optBtn.dataset.optValue;
+        closeAllSelects();
+        onChange(nextVal);
+      });
+    });
   }
 
   function renderSafeMarkdown(mdText) {
@@ -212,7 +280,7 @@
       out.push(`<pre class="code-pre">${escapeHtml(codeBuf.join("\n"))}</pre>`);
     }
     closeList();
-    return out.join("") || `<p class="page-meta">（空文档）</p>`;
+    return out.join("") || `<p class="muted">空文档</p>`;
   }
 
   /* ==================== ROUTING ==================== */
@@ -253,6 +321,7 @@
   /* ==================== DATA LOADERS ==================== */
   async function loadCurrentTab() {
     syncNavTabs();
+    closeAllSelects();
     const main = $("appMain");
     try {
       if (state.tab === "board") {
@@ -276,13 +345,13 @@
       }
     } catch (err) {
       state.mountedTab = "";
-      main.innerHTML = `<div class="empty-box">加载失败：${escapeHtml(err.message)}</div>`;
+      main.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(err.message)}</div>`;
     }
   }
 
   function updateHeaderMeta(version, generatedAt) {
-    if (version) $("versionBadge").textContent = `v${version}`;
-    if (generatedAt) $("syncStamp").textContent = `更新于 ${generatedAt}`;
+    if (version) $("versionBadge").textContent = version;
+    if (generatedAt) $("syncStamp").textContent = generatedAt;
   }
 
   function bindImeSafeSearch(inputEl, onChange) {
@@ -332,15 +401,17 @@
     if (state.mountedTab === "board" && $("boardDynamic")) return;
     state.mountedTab = "board";
     $("appMain").innerHTML = `
-      <div class="page-head">
-        <div class="page-title-group">
-          <h1 class="page-title">流程看板</h1>
-          <span id="boardPageMeta" class="page-meta"></span>
+      <div class="subbar">
+        <div class="subbar-left">
+          <div id="boardKpiHost" class="view-tabs" role="tablist"></div>
         </div>
-        <div class="search-box">
-          <span class="search-icon">⌕</span>
-          <input id="boardSearchInput" class="search-input" type="search" placeholder="搜索需求 / 分支 / 流程" value="${escapeHtml(state.boardSearch)}" />
-          <span class="search-kbd">/</span>
+        <div class="subbar-right">
+          <div class="search-box">
+            <span class="search-icon">${ICONS.search}</span>
+            <input id="boardSearchInput" class="search-input" type="search" placeholder="搜索需求或分支" value="${escapeHtml(state.boardSearch)}" />
+            <span class="search-kbd">/</span>
+          </div>
+          <div id="boardSelectsHost" class="subbar-right"></div>
         </div>
       </div>
       <div id="boardDynamic"></div>
@@ -372,26 +443,150 @@
     const projects = data.projects || [];
     const cards = getFilteredBoardCards();
 
-    const metaEl = $("boardPageMeta");
-    if (metaEl) {
-      metaEl.textContent = `${summary.projects || 0} 个项目 · 超期阈值 ${data.stale_hours}h`;
+    // KPI view tabs inside subbar
+    const kpiHost = $("boardKpiHost");
+    if (kpiHost) {
+      const kpis = [
+        { id: "active", label: "在办", value: summary.active || 0 },
+        { id: "stuck", label: "卡住", value: summary.stuck || 0 },
+        { id: "readonly", label: "只读", value: summary.readonly || 0 },
+        { id: "today", label: "今日", value: summary.updated_today || 0 },
+        { id: "closed", label: "已归档", value: summary.closed || 0 },
+      ];
+      kpiHost.innerHTML = kpis
+        .map(
+          (k) => `
+            <button type="button" role="tab" aria-selected="${state.boardKpi === k.id ? "true" : "false"}" class="view-tab ${state.boardKpi === k.id ? "active" : ""}" data-kpi="${k.id}">
+              <span>${k.label}</span>
+              <span class="num">${k.value}</span>
+            </button>
+          `
+        )
+        .join("");
+
+      kpiHost.querySelectorAll("[data-kpi]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.boardKpi = btn.dataset.kpi;
+          if (state.boardKpi === "closed") state.boardStage = "";
+          renderBoardDynamic();
+        });
+      });
     }
 
+    // Custom dropdowns
+    const selectsHost = $("boardSelectsHost");
+    if (selectsHost) {
+      const projOptions = [
+        { value: "", label: "全部项目", meta: projects.length },
+        ...projects.map((p) => ({ value: p.project_id, label: p.name, meta: p.active })),
+      ];
+      const stageOptions = [
+        { value: "", label: "全部阶段" },
+        ...[...DEV_GATES, ...DEV_DELIVERY, ...DEBUG_STAGES].map((s) => ({
+          value: s,
+          label: `${s} ${STAGE_NAMES[s]}`,
+          meta: stageCounts[s] || 0,
+        })),
+        { value: "__SOP__", label: "专项 SOP" },
+      ];
+      selectsHost.innerHTML =
+        renderSelectHtml({
+          id: "boardProjDropdown",
+          value: state.boardProject,
+          options: projOptions,
+          ariaLabel: "按项目筛选",
+        }) +
+        (state.boardKpi !== "closed"
+          ? renderSelectHtml({
+              id: "boardStageDropdown",
+              value: state.boardStage,
+              options: stageOptions,
+              ariaLabel: "按阶段筛选",
+            }) +
+            `<div class="seg-control" style="height:32px;align-items:center;" role="group" aria-label="视图切换">
+              <button type="button" class="seg-btn ${state.boardLayout === "columns" ? "active" : ""}" style="height:26px;" data-board-layout="columns">看板</button>
+              <button type="button" class="seg-btn ${state.boardLayout === "list" ? "active" : ""}" style="height:26px;" data-board-layout="list">列表</button>
+            </div>`
+          : "");
+
+      bindSelect("boardProjDropdown", (val) => {
+        state.boardProject = val;
+        renderBoardDynamic();
+      });
+      if (state.boardKpi !== "closed") {
+        bindSelect("boardStageDropdown", (val) => {
+          state.boardStage = val;
+          renderBoardDynamic();
+        });
+        selectsHost.querySelectorAll("[data-board-layout]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.boardLayout = btn.dataset.boardLayout;
+            renderBoardDynamic();
+          });
+        });
+      }
+    }
+
+    if (projects.length === 0) {
+      dyn.innerHTML = `<div class="empty-state">尚未注册项目，在任意仓库运行 <code class="mono">okf_flow.py init-profile</code> 或 <code class="mono">start</code> 后刷新</div>`;
+      return;
+    }
+
+    // Archived view -> Clean full-width ledger table (NO 11 empty columns!)
+    if (state.boardKpi === "closed") {
+      dyn.innerHTML = cards.length
+        ? `
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>任务</th>
+                <th style="width:140px;">项目</th>
+                <th style="width:180px;">流程与风险</th>
+                <th style="width:140px;">分支</th>
+                <th style="width:110px;">状态</th>
+                <th style="width:120px;text-align:right;">更新</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${cards
+                .map(
+                  (c) => `
+                    <tr class="ledger-row-clickable run-card" data-project-id="${escapeHtml(c.project_id)}" data-run-id="${escapeHtml(c.run_id)}" tabindex="0">
+                      <td>
+                        <div style="font-weight:500;">${escapeHtml(c.title)}</div>
+                        <div class="mono muted" style="font-size:11.5px;margin-top:2px;">${escapeHtml(c.run_id)}</div>
+                      </td>
+                      <td class="muted">${escapeHtml(c.project)}</td>
+                      <td class="mono muted" style="font-size:12px;">${escapeHtml(c.flow)}${c.risk_level ? ` · ${escapeHtml(c.risk_level)}` : ""}</td>
+                      <td class="mono muted" style="font-size:12px;">${escapeHtml(c.branch)}</td>
+                      <td>
+                        <span class="gate-pill ${c.run_status === "completed" ? "pill-ok" : "pill-slate"}">
+                          <span class="s-dot ${c.run_status === "completed" ? "dot-ok" : "dot-muted"}"></span>
+                          <span>${c.run_status === "completed" ? "已完成" : escapeHtml(c.run_status)}</span>
+                        </span>
+                      </td>
+                      <td class="num muted" style="text-align:right;font-size:12px;">${escapeHtml(c.age_label)}</td>
+                    </tr>
+                  `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        `
+        : `<div class="empty-state">没有匹配的已归档任务</div>`;
+
+      bindRunOpeners(dyn);
+      return;
+    }
+
+    // Active / Stuck / Read-only / Today -> Hairline Stage Rail + 4-Column Zero-Scroll Board (or List Table)
     const sopCount = Object.entries(stageCounts)
       .filter(([st]) => !KNOWN_STAGES.has(st))
       .reduce((acc, [, cnt]) => acc + cnt, 0);
 
-    const kpis = [
-      { id: "active", label: "在办", value: summary.active || 0 },
-      { id: "stuck", label: "卡住", value: summary.stuck || 0 },
-      { id: "readonly", label: "只读", value: summary.readonly || 0 },
-      { id: "today", label: "今日更新", value: summary.updated_today || 0 },
-      { id: "closed", label: "已归档", value: summary.closed || 0 },
-    ];
-
     const stageStripHtml = [
       ...DEV_GATES.map((s) => stageChipHtml(s, `${s} ${STAGE_NAMES[s]}`, stageCounts[s] || 0)),
-      `<span class="stage-sep">›</span>`,
+      `<span class="stage-sep">/</span>`,
       ...DEV_DELIVERY.map((s) => stageChipHtml(s, `${s} ${STAGE_NAMES[s]}`, stageCounts[s] || 0)),
       `<span class="stage-sep">|</span>`,
       ...DEBUG_STAGES.map((s) => stageChipHtml(s, `${s} ${STAGE_NAMES[s]}`, stageCounts[s] || 0)),
@@ -400,124 +595,106 @@
         : []),
     ].join("");
 
-    const byStage = {};
-    const sopCards = [];
-    for (const c of cards) {
-      if (!KNOWN_STAGES.has(c.stage) || c.flow_kind === "sop") {
-        sopCards.push(c);
-      } else {
-        (byStage[c.stage] = byStage[c.stage] || []).push(c);
-      }
-    }
-
-    const renderLaneGroup = (title, stages) => `
-      <section>
-        <div class="lane-group-title">${escapeHtml(title)}</div>
-        <div class="lane-row">
-          ${stages
-            .map((st) => {
-              const items = byStage[st] || [];
-              return `
-                <div class="lane-col">
-                  <div class="lane-col-head">
-                    <span>${escapeHtml(st)} ${escapeHtml(STAGE_NAMES[st] || st)}</span>
-                    <span class="lane-col-count">${items.length}</span>
-                  </div>
-                  <div class="lane-cards">
-                    ${
-                      items.length
-                        ? items.map(renderRunCard).join("")
-                        : `<div class="page-meta" style="padding:10px 4px;font-size:12px;">暂无任务</div>`
-                    }
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      </section>
-    `;
-
-    const sopGroupHtml =
-      sopCards.length > 0
+    const archivedCallout =
+      state.boardKpi === "active" && (summary.active || 0) === 0 && (summary.closed || 0) > 0
         ? `
-          <section>
-            <div class="lane-group-title">专项 SOP 流程</div>
-            <div class="lane-row">
-              <div class="lane-col" style="grid-column: 1 / -1;">
-                <div class="lane-col-head">
-                  <span>专项 SOP (${sopCards.length})</span>
-                </div>
-                <div class="lane-row">
-                  ${sopCards.map(renderRunCard).join("")}
-                </div>
-              </div>
-            </div>
-          </section>
+          <div class="inline-callout">
+            <span>当前无在办任务，共有 ${summary.closed} 条已归档记录（超期阈值 ${data.stale_hours}h）</span>
+            <button type="button" class="btn btn-sm" id="switchToClosedBtn">查看已归档</button>
+          </div>
         `
         : "";
 
-    dyn.innerHTML = `
-      <div class="board-toolbar">
-        <div class="kpi-bar">
-          ${kpis
-            .map(
-              (k) => `
-                <button type="button" class="kpi-pill ${state.boardKpi === k.id ? "active" : ""}" data-kpi="${k.id}">
-                  <span>${k.label}</span>
-                  <strong>${k.value}</strong>
-                </button>
-              `
-            )
-            .join("")}
-        </div>
-
-        <div class="filter-controls">
-          <select id="boardProjectSelect" class="select-input" aria-label="按项目筛选">
-            <option value="">全部项目 (${projects.length})</option>
-            ${projects
-              .map(
-                (p) =>
-                  `<option value="${escapeHtml(p.project_id)}" ${state.boardProject === p.project_id ? "selected" : ""}>${escapeHtml(p.name)} (${p.active})</option>`
-              )
-              .join("")}
-          </select>
-
-          <select id="boardStageSelect" class="select-input" aria-label="按阶段筛选">
-            <option value="">全部阶段</option>
-            ${[...DEV_GATES, ...DEV_DELIVERY, ...DEBUG_STAGES]
-              .map(
-                (s) =>
-                  `<option value="${s}" ${state.boardStage === s ? "selected" : ""}>${s} ${STAGE_NAMES[s]}</option>`
-              )
-              .join("")}
-            <option value="__SOP__" ${state.boardStage === "__SOP__" ? "selected" : ""}>专项 SOP</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="stage-strip">${stageStripHtml}</div>
-
-      ${
-        projects.length === 0
-          ? `<div class="empty-box">尚未注册任何项目。在任意仓库运行 <code>okf_flow.py init-profile</code> 或 <code>start</code> 后点击刷新即可显示。</div>`
-          : `
-            <div class="kanban-groups">
-              ${renderLaneGroup("门禁 G1–G4", DEV_GATES)}
-              ${renderLaneGroup("交付 P5–P11", DEV_DELIVERY)}
-              ${renderLaneGroup("只读排查 O1–O2", DEBUG_STAGES)}
-              ${sopGroupHtml}
-            </div>
-          `
+    let mainBoardHtml = "";
+    if (state.boardLayout === "list") {
+      mainBoardHtml = cards.length
+        ? `
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th style="width:128px;">阶段</th>
+                <th>任务</th>
+                <th style="width:130px;">项目</th>
+                <th style="width:170px;">流程与风险</th>
+                <th style="width:140px;">分支</th>
+                <th style="width:110px;">门禁</th>
+                <th style="width:100px;text-align:right;">耗时</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${cards
+                .map(
+                  (c) => `
+                    <tr class="ledger-row-clickable run-card" data-project-id="${escapeHtml(c.project_id)}" data-run-id="${escapeHtml(c.run_id)}" tabindex="0">
+                      <td>
+                        <span class="status-inline">
+                          <span class="s-dot ${stalenessDotClass(c.staleness)}"></span>
+                          <span class="mono" style="font-weight:600;color:var(--accent-ink);">${escapeHtml(c.stage)}</span>
+                          <span class="muted">${escapeHtml(c.stage_name)}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <div style="font-weight:500;">${escapeHtml(c.title)}</div>
+                        <div class="mono muted" style="font-size:11.5px;margin-top:2px;">${escapeHtml(c.run_id)}</div>
+                      </td>
+                      <td class="muted">${escapeHtml(c.project)}</td>
+                      <td class="mono muted" style="font-size:12px;">${escapeHtml(c.flow)}${c.risk_level ? ` · ${escapeHtml(c.risk_level)}` : ""}</td>
+                      <td class="mono muted" style="font-size:12px;">${escapeHtml(c.branch)}</td>
+                      <td>${gateInlineHtml(c.gate_type, c.gate_label)}</td>
+                      <td class="num muted" style="text-align:right;font-size:12px;">${escapeHtml(c.age_label)}</td>
+                    </tr>
+                  `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        `
+        : `<div class="empty-state">当前筛选条件下暂无进行中的任务</div>`;
+    } else {
+      const buckets = Object.fromEntries(PHASE_COLUMNS.map((col) => [col.id, []]));
+      for (const c of cards) {
+        const targetCol =
+          PHASE_COLUMNS.find((col) => col.stages.includes(c.stage)) ||
+          PHASE_COLUMNS.find((col) => col.catchAll);
+        if (targetCol) buckets[targetCol.id].push(c);
       }
+      mainBoardHtml = `
+        <div class="phase-board">
+          ${PHASE_COLUMNS.map((col) => {
+            const items = buckets[col.id] || [];
+            return `
+              <section class="phase-col">
+                <div class="phase-col-head">
+                  <div class="phase-col-title-wrap">
+                    <span class="phase-col-title"><span class="s-dot ${col.dot}"></span><span>${escapeHtml(col.title)}</span></span>
+                    <span class="phase-col-sub">${escapeHtml(col.sub)}</span>
+                  </div>
+                  <span class="phase-col-count ${items.length ? "nonzero" : ""}">${items.length}</span>
+                </div>
+                <div class="lane-cards">
+                  ${items.length ? items.map(renderRunCard).join("") : `<div class="lane-empty">暂无任务</div>`}
+                </div>
+              </section>
+            `;
+          }).join("")}
+        </div>
+      `;
+    }
+
+    dyn.innerHTML = `
+      <div class="stage-rail">${stageStripHtml}</div>
+      ${archivedCallout}
+      ${mainBoardHtml}
     `;
 
-    dyn.querySelectorAll("[data-kpi]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.boardKpi = btn.dataset.kpi;
+    const switchClosed = $("switchToClosedBtn");
+    if (switchClosed) {
+      switchClosed.addEventListener("click", () => {
+        state.boardKpi = "closed";
+        state.boardStage = "";
         renderBoardDynamic();
       });
-    });
+    }
 
     dyn.querySelectorAll("[data-stage-chip]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -527,23 +704,11 @@
       });
     });
 
-    const pSel = $("boardProjectSelect");
-    if (pSel) {
-      pSel.addEventListener("change", (e) => {
-        state.boardProject = e.target.value;
-        renderBoardDynamic();
-      });
-    }
+    bindRunOpeners(dyn);
+  }
 
-    const stSel = $("boardStageSelect");
-    if (stSel) {
-      stSel.addEventListener("change", (e) => {
-        state.boardStage = e.target.value;
-        renderBoardDynamic();
-      });
-    }
-
-    dyn.querySelectorAll(".run-card").forEach((cardEl) => {
+  function bindRunOpeners(container) {
+    container.querySelectorAll(".run-card").forEach((cardEl) => {
       const open = () => openRunDrawer(cardEl.dataset.projectId, cardEl.dataset.runId);
       cardEl.addEventListener("click", open);
       cardEl.addEventListener("keydown", (e) => {
@@ -557,41 +722,30 @@
 
   function stageChipHtml(stageId, label, count) {
     const active = state.boardStage === stageId ? "active" : "";
-    return `<button type="button" class="stage-chip ${active}" data-stage-chip="${escapeHtml(stageId)}"><span>${escapeHtml(label)}</span><span class="cnt">${count}</span></button>`;
+    const has = count > 0 ? "has-items" : "";
+    return `<button type="button" class="stage-chip ${active} ${has}" data-stage-chip="${escapeHtml(stageId)}"><span>${escapeHtml(label)}</span><span class="cnt">${count}</span></button>`;
   }
 
   function renderRunCard(c) {
-    const staleCls = `stale-${c.staleness || "fresh"}`;
-    const dotColor = projectColor(c.project);
-    const riskBadge = c.risk_level
-      ? `<span class="badge badge-mono badge-neutral">${escapeHtml(c.risk_level)}</span>`
-      : "";
-    const flowBadge = `<span class="badge badge-neutral">${escapeHtml(c.flow || "development")}</span>`;
-    const releaseBadge = c.release_badge
-      ? `<span class="badge badge-accent">${escapeHtml(c.release_badge)}</span>`
-      : "";
-    const closedBadge =
-      c.run_status !== "active"
-        ? `<span class="badge badge-neutral">${escapeHtml(c.run_status)}</span>`
-        : "";
+    const metaParts = [c.flow || "development"];
+    if (c.risk_level) metaParts.push(c.risk_level);
+    if (c.release_badge) metaParts.push(c.release_badge);
 
     return `
-      <article class="run-card ${staleCls}" data-project-id="${escapeHtml(c.project_id)}" data-run-id="${escapeHtml(c.run_id)}" tabindex="0">
-        <div class="run-card-title">${escapeHtml(c.title)}</div>
-        <div class="run-card-meta">
-          <span class="proj-dot" style="background:${dotColor};"></span>
-          <span>${escapeHtml(c.project)}</span>
-          <span>·</span>
+      <article class="run-card" data-project-id="${escapeHtml(c.project_id)}" data-run-id="${escapeHtml(c.run_id)}" tabindex="0">
+        <div class="run-card-head num">
+          <span class="status-inline">
+            <span class="s-dot ${stalenessDotClass(c.staleness)}"></span>
+            <span class="run-card-stage">${escapeHtml(c.stage)}</span>
+            <span>${escapeHtml(c.stage_name)}</span>
+          </span>
           <span>${escapeHtml(c.age_label)}</span>
         </div>
-        <div class="run-card-badges">
-          ${flowBadge}
-          ${riskBadge}
-          ${gateBadgeHtml(c.gate_type, c.gate_label)}
-          ${releaseBadge}
-          ${closedBadge}
+        <div class="run-card-title">${escapeHtml(c.title)}</div>
+        <div class="run-card-foot">
+          <span class="run-card-branch" title="${escapeHtml(c.branch)}">${escapeHtml(c.project)} · ${escapeHtml(c.branch)}</span>
+          <span class="mono" style="flex-shrink:0;">${escapeHtml(metaParts.join(" · "))}</span>
         </div>
-        <div class="run-card-branch" title="${escapeHtml(c.branch)}">${escapeHtml(c.branch)}</div>
       </article>
     `;
   }
@@ -605,9 +759,9 @@
     const body = $("drawerBody");
     backdrop.classList.remove("hidden");
     drawer.classList.remove("hidden");
-    $("drawerTitle").textContent = "加载任务详情...";
+    $("drawerTitle").textContent = "加载任务详情";
     $("drawerSubtitle").textContent = runId;
-    body.innerHTML = `<div class="page-meta">正在读取账本与阶段产物...</div>`;
+    body.innerHTML = `<div class="muted">正在读取账本与阶段产物</div>`;
 
     try {
       const detail = await fetchJson(
@@ -620,7 +774,7 @@
       renderRunDrawer();
     } catch (err) {
       if (!state.drawerOpen || reqSeq !== state.drawerReqSeq) return;
-      body.innerHTML = `<div class="empty-box">无法读取任务详情：${escapeHtml(err.message)}</div>`;
+      body.innerHTML = `<div class="empty-state">无法读取任务详情：${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -644,29 +798,21 @@
     $("drawerSubtitle").textContent = `${detail.project.name} · ${c.run_id}`;
 
     $("drawerBody").innerHTML = `
-      <div>
-        <div class="run-card-badges" style="margin-bottom:12px;">
-          <span class="badge badge-accent badge-mono">${escapeHtml(c.stage)} ${escapeHtml(c.stage_name)}</span>
-          <span class="badge badge-neutral">流程: ${escapeHtml(c.flow)}</span>
-          ${c.risk_level ? `<span class="badge badge-mono badge-neutral">风险: ${escapeHtml(c.risk_level)}</span>` : ""}
-          ${gateBadgeHtml(c.gate_type, c.gate_label)}
-          <span class="badge badge-neutral">${escapeHtml(c.run_status)}</span>
-        </div>
-
-        <div class="kv-table">
-          <div class="kv-row"><span class="kv-key">分支 / 基线</span><span class="kv-val badge-mono">${escapeHtml(c.branch)} → ${escapeHtml(c.base_branch)}</span></div>
-          <div class="kv-row"><span class="kv-key">工作区路径</span><span class="kv-val badge-mono">${escapeHtml(c.worktree)}</span></div>
-          <div class="kv-row"><span class="kv-key">最后更新</span><span class="kv-val">${escapeHtml(c.updated_at_iso)} (${escapeHtml(c.age_label)})</span></div>
-          ${
-            step
-              ? `<div class="kv-row"><span class="kv-key">阶段权限</span><span class="kv-val">${step.allow_edit_code ? "允许改代码" : "代码只读锁"} · ${step.allow_db_readonly ? "允许只读 SQL" : "禁止 DB 查询"} · when=${escapeHtml(step.when)}</span></div>`
-              : ""
-          }
-        </div>
-      </div>
+      <dl class="spec-dl" style="margin-bottom:0;">
+        <div class="spec-row"><dt class="spec-dt">当前阶段</dt><dd class="spec-dd mono">${escapeHtml(c.stage)} ${escapeHtml(c.stage_name)} · ${gateInlineHtml(c.gate_type, c.gate_label)}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">流程与风险</dt><dd class="spec-dd mono">${escapeHtml(c.flow)}${c.risk_level ? ` · ${escapeHtml(c.risk_level)}` : ""} · ${escapeHtml(c.run_status)}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">分支 / 基线</dt><dd class="spec-dd mono">${escapeHtml(c.branch)} → ${escapeHtml(c.base_branch)}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">工作区路径</dt><dd class="spec-dd mono">${escapeHtml(c.worktree)}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">最后更新</dt><dd class="spec-dd num">${escapeHtml(c.updated_at_iso)} (${escapeHtml(c.age_label)})</dd></div>
+        ${
+          step
+            ? `<div class="spec-row"><dt class="spec-dt">阶段权限</dt><dd class="spec-dd">${step.allow_edit_code ? "允许改代码" : "代码只读锁"} · ${step.allow_db_readonly ? "允许只读 SQL" : "禁止 DB 查询"} · when=${escapeHtml(step.when)}</dd></div>`
+            : ""
+        }
+      </dl>
 
       <div>
-        <div class="section-label">阶段产物预览（只读）</div>
+        <div class="section-label">阶段产物</div>
         <div class="artifact-tabs">
           ${artifacts
             .map(
@@ -677,13 +823,13 @@
         </div>
         ${
           activeArt
-            ? `<div class="md-preview">${renderSafeMarkdown(activeArt.content)}${activeArt.truncated ? `<p class="page-meta">（内容超过 64KB 已安全截断）</p>` : ""}</div>`
-            : `<div class="page-meta">暂无产物文件</div>`
+            ? `<div class="md-preview">${renderSafeMarkdown(activeArt.content)}${activeArt.truncated ? `<p class="muted">内容超过 64KB 已截断</p>` : ""}</div>`
+            : `<div class="muted">暂无产物文件</div>`
         }
       </div>
 
       <div>
-        <div class="section-label">快捷 CLI 命令（复制到终端 / Agent 执行）</div>
+        <div class="section-label">快捷 CLI 命令</div>
         <div class="cmd-list">
           ${(detail.commands || [])
             .map(
@@ -691,7 +837,7 @@
                 <div class="cmd-item">
                   <div class="cmd-item-head">
                     <span>${escapeHtml(item.label)}</span>
-                    <button type="button" class="copy-mini-btn" data-copy-cmd="${idx}">复制</button>
+                    <button type="button" class="btn btn-sm" data-copy-cmd="${idx}">${ICONS.copy}<span>复制</span></button>
                   </div>
                   <code class="cmd-code">${escapeHtml(item.cmd)}</code>
                 </div>
@@ -717,20 +863,20 @@
     });
   }
 
-  /* ==================== TAB 2: CONFIG OVERVIEW (ORVIA) ==================== */
+  /* ==================== TAB 2: CONFIG OVERVIEW ==================== */
   function ensureOverviewShell() {
     if (state.mountedTab === "overview" && $("overviewDynamic")) return;
     state.mountedTab = "overview";
     $("appMain").innerHTML = `
-      <div class="page-head">
-        <div class="page-title-group">
-          <h1 class="page-title">配置总览</h1>
-          <span id="overviewPageMeta" class="page-meta"></span>
-        </div>
-        <div class="search-box">
-          <span class="search-icon">⌕</span>
-          <input id="overviewSearchInput" class="search-input" type="search" placeholder="搜索流程或操作步骤" value="${escapeHtml(state.overviewSearch)}" />
-          <span class="search-kbd">/</span>
+      <div class="subbar">
+        <div id="overviewSubLeft" class="subbar-left"></div>
+        <div class="subbar-right">
+          <span id="overviewSubMeta" class="subbar-meta"></span>
+          <div class="search-box">
+            <span class="search-icon">${ICONS.search}</span>
+            <input id="overviewSearchInput" class="search-input" type="search" placeholder="搜索流程或步骤" value="${escapeHtml(state.overviewSearch)}" />
+            <span class="search-kbd">/</span>
+          </div>
         </div>
       </div>
       <div id="overviewDynamic"></div>
@@ -758,25 +904,52 @@
     if (!data || !dyn) return;
 
     const projects = data.projects || [];
-    const summary = data.summary || {};
-
-    const metaEl = $("overviewPageMeta");
-    if (metaEl) {
-      metaEl.textContent = `${summary.projects || 0} 个项目 / ${summary.flows || 0} 个流程`;
-    }
+    const leftHost = $("overviewSubLeft");
+    const metaHost = $("overviewSubMeta");
 
     if (!projects.length) {
-      dyn.innerHTML = `<div class="empty-box">暂无已注册项目。请在项目目录运行 <code>okf_flow.py init-profile</code> 后刷新。</div>`;
+      if (leftHost) leftHost.innerHTML = `<span class="subbar-title">配置总览</span>`;
+      if (metaHost) metaHost.textContent = "0 个项目";
+      dyn.innerHTML = `<div class="empty-state">暂无已注册项目，在项目目录运行 <code class="mono">okf_flow.py init-profile</code> 后刷新</div>`;
       return;
     }
 
     const proj = projects.find((p) => p.id === state.selectedProjectId) || projects[0];
     state.selectedProjectId = proj.id;
 
+    // Single compact subbar: project switcher (or single project name + path) — zero stacked boxes!
+    if (leftHost) {
+      if (projects.length === 1) {
+        leftHost.innerHTML = `
+          <span class="subbar-title"><span class="subbar-accent-bar"></span><span>${escapeHtml(proj.name)}</span></span>
+          <span class="subbar-meta mono" title="${escapeHtml(proj.repo_dir)}">${escapeHtml(proj.repo_dir)}</span>
+        `;
+      } else {
+        leftHost.innerHTML = `
+          <div class="proj-switcher">
+            ${projects
+              .map(
+                (p) => `
+                  <button type="button" class="proj-pill-tab ${p.id === proj.id ? "active" : ""}" data-proj-id="${escapeHtml(p.id)}">
+                    <span>${escapeHtml(p.name)}</span>
+                    <span class="wb-count">${p.flow_count}</span>
+                  </button>
+                `
+              )
+              .join("")}
+          </div>
+        `;
+      }
+    }
+
+    if (metaHost) {
+      metaHost.textContent = `${proj.mode} · ${proj.languages.join("/")} · ${proj.base_branch}`;
+    }
+
     const q = state.overviewSearch.trim().toLowerCase();
     const visibleFlows = proj.flows.filter((f) => {
       if (!q) return true;
-      const hay = `${f.id} ${f.name} ${f.description} ${f.steps.map((s) => `${s.id} ${s.name}`).join(" ")}`.toLowerCase();
+      const hay = `${f.id} ${f.name} ${f.description} ${f.steps.map((s) => `${s.id} ${s.name} ${s.artifact}`).join(" ")}`.toLowerCase();
       return hay.includes(q);
     });
 
@@ -789,40 +962,12 @@
         : null;
 
     dyn.innerHTML = `
-      <section class="project-cards">
-        ${projects
-          .map((p, idx) => {
-            const active = p.id === proj.id;
-            return `
-              <div class="proj-card ${active ? "active" : `tone-${idx % 4}`}" data-proj-id="${escapeHtml(p.id)}" tabindex="0">
-                ${projectWaveSvg(active, idx)}
-                <div class="proj-card-content">
-                  <div class="proj-card-top">
-                    <span class="proj-card-name">${escapeHtml(p.name)}</span>
-                    ${active ? `<span aria-label="当前选中">✓</span>` : ""}
-                  </div>
-                  <div class="proj-card-sub">${p.flow_count} 个流程 · ${p.total_steps} 个操作</div>
-                  <div class="proj-card-tags">
-                    <span class="proj-card-tag">${escapeHtml(p.mode)}</span>
-                    <span class="proj-card-tag">${escapeHtml(p.languages.join("/"))}</span>
-                    ${p.active_runs > 0 ? `<span class="proj-card-tag">在办 ${p.active_runs}</span>` : ""}
-                  </div>
-                </div>
-              </div>
-            `;
-          })
-          .join("")}
-      </section>
-
-      <section class="overview-grid">
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-head-left">
-              <span>流程</span>
-              <span class="count-chip">${visibleFlows.length}</span>
-            </span>
+      <section class="workbench">
+        <div class="wb-col">
+          <div class="wb-head">
+            <span class="wb-title">流程 <span class="wb-count">${visibleFlows.length}</span></span>
           </div>
-          <div class="panel-body">
+          <div class="wb-body">
             <div class="flow-list">
               ${
                 visibleFlows.length
@@ -831,32 +976,28 @@
                         (f) => `
                           <div class="flow-item ${flow && f.id === flow.id ? "active" : ""}" data-flow-id="${escapeHtml(f.id)}">
                             <div class="flow-item-left">
-                              <span class="flow-icon">${flowIconSvg(f)}</span>
+                              <span class="flow-item-icon">${flowIconSvg(f)}</span>
                               <div style="min-width:0;">
                                 <div class="flow-item-name">${escapeHtml(f.name)}</div>
-                                <div class="flow-item-sub">${f.step_count} 个操作 · ${f.source === "project" ? "自定义" : "内置"}</div>
+                                <div class="flow-item-meta">${f.step_count} 步 · ${f.source === "project" ? "自定义" : "内置"}</div>
                               </div>
                             </div>
-                            <span style="color:var(--ink-muted);">›</span>
                           </div>
                         `
                       )
                       .join("")
-                  : `<div class="page-meta" style="padding:14px 6px;">无匹配流程</div>`
+                  : `<div class="muted" style="padding:12px 10px;font-size:12.5px;">无匹配流程</div>`
               }
             </div>
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-head-left">
-              <span>操作序列</span>
-              <span class="count-chip">${flow ? flow.step_count : 0}</span>
-            </span>
-            ${flow ? `<span class="badge badge-mono badge-neutral">${escapeHtml(flow.id)}</span>` : ""}
+        <div class="wb-col">
+          <div class="wb-head">
+            <span class="wb-title">操作序列 <span class="wb-count">${flow ? flow.step_count : 0}</span></span>
+            ${flow ? `<span class="wb-count">${escapeHtml(flow.filename)}</span>` : ""}
           </div>
-          <div class="panel-body">
+          <div class="wb-body">
             <div class="step-list">
               ${
                 flow
@@ -864,64 +1005,53 @@
                       .map((st) => {
                         const isSel = selectedStep && selectedStep.id === st.id;
                         const num = String(st.index).padStart(2, "0");
-                        const whenHint =
-                          st.when && st.when !== "always"
-                            ? `<div class="step-when-hint">条件: ${escapeHtml(st.when)}</div>`
-                            : "";
+                        const subParts = [st.artifact];
+                        if (st.when && st.when !== "always") subParts.push(`when=${st.when}`);
+                        if (st.optional) subParts.push("可选");
                         return `
                           <div class="step-row ${isSel ? "active" : ""}" data-step-id="${escapeHtml(st.id)}">
-                            <div class="step-row-left">
-                              <span class="step-num">${num}</span>
-                              <div>
-                                <div class="step-title-line">
-                                  <span class="step-name">${escapeHtml(st.name)}</span>
-                                  <span class="step-id-tag">${escapeHtml(st.id)}</span>
-                                  ${st.optional ? `<span class="badge badge-neutral">可选</span>` : ""}
-                                </div>
-                                ${whenHint}
+                            <span class="step-num">${num}</span>
+                            <div class="step-main">
+                              <div class="step-title-line">
+                                <span class="step-name">${escapeHtml(st.name)}</span>
+                                <span class="step-id">${escapeHtml(st.id)}</span>
                               </div>
+                              <div class="step-sub">${escapeHtml(subParts.join(" · "))}</div>
                             </div>
-                            ${gateBadgeHtml(st.gate, st.gate_label)}
+                            ${gateInlineHtml(st.gate, st.gate_label)}
                           </div>
                         `;
                       })
                       .join("")
-                  : `<div class="page-meta" style="padding:14px 6px;">请选择流程</div>`
+                  : `<div class="muted" style="padding:12px;">请选择左侧流程</div>`
               }
             </div>
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-head-left"><span>配置详情</span></span>
+        <div class="wb-col wb-col-detail">
+          <div class="wb-head">
+            <span class="wb-title">配置详情</span>
             <div class="seg-control">
               <button type="button" class="seg-btn ${state.detailMode === "detail" ? "active" : ""}" data-detail-mode="detail">详情</button>
               <button type="button" class="seg-btn ${state.detailMode === "toml" ? "active" : ""}" data-detail-mode="toml">TOML</button>
               <button type="button" class="seg-btn ${state.detailMode === "profile" ? "active" : ""}" data-detail-mode="profile">Profile</button>
             </div>
           </div>
-          <div class="panel-body">
+          <div class="wb-body">
             ${renderOverviewDetail(proj, flow, selectedStep, data.risk_descriptions || {})}
           </div>
         </div>
       </section>
     `;
 
-    dyn.querySelectorAll("[data-proj-id]").forEach((el) => {
-      const selectProj = () => {
+    document.querySelectorAll("[data-proj-id]").forEach((el) => {
+      el.addEventListener("click", () => {
         state.selectedProjectId = el.dataset.projId;
         state.selectedFlowId = "";
         state.selectedStepId = "";
         updateHash(`overview/${encodeURIComponent(state.selectedProjectId)}`, { suppressLoad: true });
         renderOverviewDynamic();
-      };
-      el.addEventListener("click", selectProj);
-      el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          selectProj();
-        }
       });
     });
 
@@ -999,23 +1129,23 @@
   function renderOverviewDetail(proj, flow, selectedStep, riskDesc) {
     if (state.detailMode === "profile") {
       return `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <span class="badge badge-mono badge-neutral">profile.toml ${proj.profile_exists ? "" : "(未初始化)"}</span>
-          <button type="button" id="copyTomlBtn" class="copy-mini-btn">复制 TOML</button>
+        <div class="code-head">
+          <span class="muted mono" style="font-size:12px;">profile.toml${proj.profile_exists ? "" : " (未初始化)"}</span>
+          <button type="button" id="copyTomlBtn" class="btn btn-sm">${ICONS.copy}<span>复制</span></button>
         </div>
-        <pre class="code-pre">${escapeHtml(proj.profile_toml || "# profile.toml 尚未初始化，可运行 okf_flow.py init-profile 创建。")}</pre>
+        <pre class="code-pre">${escapeHtml(proj.profile_toml || "# profile.toml 尚未初始化，可运行 okf_flow.py init-profile 创建")}</pre>
       `;
     }
 
     if (!flow) {
-      return `<div class="page-meta">请从左侧选择一个流程。</div>`;
+      return `<div class="muted">请从左侧选择流程</div>`;
     }
 
     if (state.detailMode === "toml") {
       return `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <span class="badge badge-mono badge-neutral">${escapeHtml(flow.filename)}</span>
-          <button type="button" id="copyTomlBtn" class="copy-mini-btn">复制 TOML</button>
+        <div class="code-head">
+          <span class="muted mono" style="font-size:12px;">${escapeHtml(flow.filename)}</span>
+          <button type="button" id="copyTomlBtn" class="btn btn-sm">${ICONS.copy}<span>复制</span></button>
         </div>
         <pre class="code-pre">${escapeHtml(flow.raw_toml || "# 无原始 TOML 内容")}</pre>
       `;
@@ -1023,27 +1153,27 @@
 
     if (selectedStep) {
       return `
-        <button type="button" id="backToFlowBtn" class="back-link">← 返回流程总览</button>
+        <button type="button" id="backToFlowBtn" class="back-link">${ICONS.arrowLeft}<span>返回流程总览</span></button>
         <div class="detail-heading">
           <h3>${escapeHtml(selectedStep.id)} ${escapeHtml(selectedStep.name)}</h3>
-          ${gateBadgeHtml(selectedStep.gate, selectedStep.gate_label)}
+          ${gateInlineHtml(selectedStep.gate, selectedStep.gate_label)}
         </div>
         <p class="detail-desc">${escapeHtml(selectedStep.template_title || "")}</p>
-        <div class="kv-table">
-          <div class="kv-row"><span class="kv-key">阶段产物</span><span class="kv-val badge-mono">${escapeHtml(selectedStep.artifact)}</span></div>
-          <div class="kv-row"><span class="kv-key">前置依赖</span><span class="kv-val badge-mono">${selectedStep.needs.length ? escapeHtml(selectedStep.needs.join(", ")) : "无"}</span></div>
-          <div class="kv-row"><span class="kv-key">触发条件</span><span class="kv-val badge-mono">${escapeHtml(selectedStep.when)}</span></div>
-          <div class="kv-row"><span class="kv-key">默认下一阶段</span><span class="kv-val badge-mono">${escapeHtml(selectedStep.next_default)}</span></div>
-          <div class="kv-row"><span class="kv-key">允许改代码</span><span class="kv-val">${selectedStep.allow_edit_code ? "是" : "否（只读锁）"}</span></div>
-          <div class="kv-row"><span class="kv-key">只读 SQL</span><span class="kv-val">${selectedStep.allow_db_readonly ? "允许" : "禁止"}</span></div>
-          <div class="kv-row"><span class="kv-key">允许跳过</span><span class="kv-val">${selectedStep.optional ? "是（可选阶段）" : "否（必经阶段）"}</span></div>
-        </div>
+        <dl class="spec-dl">
+          <div class="spec-row"><dt class="spec-dt">阶段产物</dt><dd class="spec-dd mono">${escapeHtml(selectedStep.artifact)}</dd></div>
+          <div class="spec-row"><dt class="spec-dt">前置依赖</dt><dd class="spec-dd mono">${selectedStep.needs.length ? escapeHtml(selectedStep.needs.join(", ")) : "无"}</dd></div>
+          <div class="spec-row"><dt class="spec-dt">触发条件</dt><dd class="spec-dd mono">${escapeHtml(selectedStep.when)}</dd></div>
+          <div class="spec-row"><dt class="spec-dt">下一阶段</dt><dd class="spec-dd mono">${escapeHtml(selectedStep.next_default)}</dd></div>
+          <div class="spec-row"><dt class="spec-dt">代码编辑</dt><dd class="spec-dd">${selectedStep.allow_edit_code ? "允许" : "只读锁"}</dd></div>
+          <div class="spec-row"><dt class="spec-dt">只读 SQL</dt><dd class="spec-dd">${selectedStep.allow_db_readonly ? "允许" : "禁止"}</dd></div>
+          <div class="spec-row"><dt class="spec-dt">跳过策略</dt><dd class="spec-dd">${selectedStep.optional ? "可选阶段" : "必经阶段"}</dd></div>
+        </dl>
         ${
           selectedStep.template_sections.length
             ? `
               <div class="section-label">产物模板章节</div>
-              <div style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--ink-secondary);">
-                ${selectedStep.template_sections.map((s) => `<div>• ${escapeHtml(s.replace(/^#+\s*/, ""))}</div>`).join("")}
+              <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--ink-secondary);">
+                ${selectedStep.template_sections.map((s) => `<div>· ${escapeHtml(s.replace(/^#+\s*/, ""))}</div>`).join("")}
               </div>
             `
             : ""
@@ -1059,196 +1189,199 @@
       ? flow.requires
           .map(
             (cid) =>
-              `<span class="badge badge-mono badge-accent cap-link" data-jump-cap="${escapeHtml(cid)}" title="点击查看能力预检">${escapeHtml(cid)}</span>`
+              `<span class="gate-pill pill-accent mono cap-link" data-jump-cap="${escapeHtml(cid)}" title="查看能力预检">${escapeHtml(cid)}</span>`
           )
           .join(" ")
-      : `<span class="page-meta">无额外能力依赖</span>`;
+      : `<span class="muted">无外部依赖</span>`;
 
     return `
       <div class="detail-heading">
         <h3>${escapeHtml(flow.name)}</h3>
-        <span class="badge badge-mono badge-neutral">${escapeHtml(flow.id)}</span>
+        <span class="muted mono" style="font-size:12px;">${escapeHtml(flow.id)}</span>
       </div>
       <p class="detail-desc">${escapeHtml(flow.description || "无描述")}</p>
 
-      <div class="kv-table">
-        <div class="kv-row"><span class="kv-key">流程标识</span><span class="kv-val badge-mono">${escapeHtml(flow.id)}</span></div>
-        <div class="kv-row"><span class="kv-key">流程类型</span><span class="kv-val">${escapeHtml(kindNames[flow.kind] || flow.kind)}</span></div>
-        <div class="kv-row"><span class="kv-key">配置文件</span><span class="kv-val badge-mono">${escapeHtml(flow.filename)}</span></div>
-        <div class="kv-row"><span class="kv-key">操作数量</span><span class="kv-val">${flow.step_count}</span></div>
-        <div class="kv-row"><span class="kv-key">依赖能力</span><span class="kv-val">${capsHtml}</span></div>
-      </div>
+      <dl class="spec-dl">
+        <div class="spec-row"><dt class="spec-dt">流程类型</dt><dd class="spec-dd">${escapeHtml(kindNames[flow.kind] || flow.kind)}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">配置文件</dt><dd class="spec-dd mono">${escapeHtml(flow.filename)}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">步骤数量</dt><dd class="spec-dd num">${flow.step_count}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">依赖能力</dt><dd class="spec-dd">${capsHtml}</dd></div>
+      </dl>
 
-      <div class="section-label">开发选模与风险路由（L0–L3）</div>
-      <div class="kv-table" style="border-bottom:0;margin-bottom:0;padding-bottom:0;">
-        ${["L0", "L1", "L2", "L3"]
-          .map(
-            (lvl) => `
-              <div class="kv-row">
-                <span class="kv-key badge-mono">${lvl}</span>
-                <span class="kv-val">
-                  <span class="badge badge-mono badge-neutral">${escapeHtml(resolveLevelFlow(routing, lvl))}</span>
-                  <span class="page-meta" style="margin-left:4px;font-size:11.5px;">${escapeHtml(riskDesc[lvl] || "")}</span>
-                </span>
-              </div>
-            `
-          )
-          .join("")}
-        <div class="kv-row">
-          <span class="kv-key">SQL 升级</span>
-          <span class="kv-val">${
-            escalateEnabled
-              ? `触及 SQL/迁移自动升级至 <span class="badge badge-mono badge-accent">${escapeHtml(escalateTarget)}</span>`
-              : `<span class="badge badge-neutral">已关闭（escalate_on_sql = false）</span>`
-          }</span>
-        </div>
-      </div>
+      <div class="section-label">风险分级与自动选模</div>
+      <table class="routing-table">
+        <tbody>
+          ${["L0", "L1", "L2", "L3"]
+            .map((lvl) => {
+              const fullDesc = String(riskDesc[lvl] || "");
+              const shortDesc = fullDesc.split("（")[0] || fullDesc;
+              return `
+                <tr>
+                  <td class="mono muted" style="width:36px;">${lvl}</td>
+                  <td class="mono" style="width:150px;">${escapeHtml(resolveLevelFlow(routing, lvl))}</td>
+                  <td class="muted" title="${escapeHtml(fullDesc)}">${escapeHtml(shortDesc)}</td>
+                </tr>
+              `;
+            })
+            .join("")}
+          <tr>
+            <td class="muted" colspan="2">SQL / 迁移自动升格</td>
+            <td>${escalateEnabled ? `<span class="gate-pill pill-accent mono">${escapeHtml(escalateTarget)}</span>` : `<span class="gate-pill pill-slate">已关闭</span>`}</td>
+          </tr>
+        </tbody>
+      </table>
     `;
   }
 
-  /* ==================== TAB 3: CAPABILITIES & DOCTOR ==================== */
+  /* ==================== TAB 3: CAPABILITIES (FULL-WIDTH TABLE, ZERO DEAD VOID) ==================== */
   function renderCapabilities() {
     state.mountedTab = "capabilities";
     const data = state.doctorData;
     const projects = data.projects || [];
     const selectorProjects = data.all_projects && data.all_projects.length ? data.all_projects : projects;
     if (!projects.length) {
-      $("appMain").innerHTML = `<div class="empty-box">暂无已注册项目可供预检。</div>`;
+      $("appMain").innerHTML = `<div class="empty-state">暂无已注册项目可供预检</div>`;
       return;
     }
 
     const activeProj = projects.find((p) => p.id === state.doctorProjectId) || projects[0];
     state.doctorProjectId = activeProj.id;
 
-    const brainBadge =
+    const projOptions = selectorProjects.map((p) => ({ value: p.id, label: p.name }));
+    const flowOptions = [
+      { value: "", label: "全部能力（项目全量）" },
+      ...(activeProj.available_flows || []).map((f) => ({
+        value: f.id,
+        label: f.name,
+        meta: f.id,
+      })),
+    ];
+
+    const brainText =
       activeProj.okf_brain_status === "ok"
-        ? `<span class="badge badge-ok">已连接 (${escapeHtml(activeProj.okf_brain)})</span>`
+        ? `<span class="status-inline"><span class="s-dot dot-ok"></span><span class="mono">${escapeHtml(activeProj.okf_brain)}</span></span>`
         : activeProj.okf_brain_status === "missing"
-        ? `<span class="badge badge-warn">目录缺失 (${escapeHtml(activeProj.okf_brain)})</span>`
-        : `<span class="badge badge-neutral">未配置（独立模式）</span>`;
+        ? `<span class="status-inline"><span class="s-dot dot-warn"></span><span>目录缺失 (${escapeHtml(activeProj.okf_brain)})</span></span>`
+        : `<span class="muted">未配置</span>`;
 
     $("appMain").innerHTML = `
-      <div class="page-head">
-        <div class="page-title-group">
-          <h1 class="page-title">能力与环境预检</h1>
-          <span class="page-meta">实时运行 okf-flow doctor · 跨工具能力状态</span>
+      <div class="subbar">
+        <div class="subbar-left">
+          <span class="subbar-title">能力与环境预检</span>
+          <span class="privacy-caption">${ICONS.shield}<span>环境变量仅核验是否已配置，绝不读取或展示明文</span></span>
         </div>
-        <div class="filter-controls">
-          <select id="doctorProjSelect" class="select-input" aria-label="选择项目">
-            ${selectorProjects
-              .map(
-                (p) =>
-                  `<option value="${escapeHtml(p.id)}" ${p.id === activeProj.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`
-              )
-              .join("")}
-          </select>
-          <select id="doctorFlowSelect" class="select-input" aria-label="按流程过滤">
-            <option value="">全部能力（项目全量）</option>
-            ${(activeProj.available_flows || [])
-              .map(
-                (f) =>
-                  `<option value="${escapeHtml(f.id)}" ${state.doctorFlowId === f.id ? "selected" : ""}>${escapeHtml(f.name)} (${escapeHtml(f.id)})</option>`
-              )
-              .join("")}
-          </select>
-          <button type="button" id="recheckDoctorBtn" class="copy-mini-btn" style="height:36px;">重新检测</button>
+        <div class="subbar-right">
+          ${renderSelectHtml({
+            id: "doctorProjDropdown",
+            value: activeProj.id,
+            options: projOptions,
+            ariaLabel: "选择项目",
+          })}
+          ${renderSelectHtml({
+            id: "doctorFlowDropdown",
+            value: state.doctorFlowId,
+            options: flowOptions,
+            ariaLabel: "按流程过滤",
+          })}
+          <button type="button" id="recheckDoctorBtn" class="btn">重新检测</button>
         </div>
       </div>
 
-      <div class="security-banner">
-        <span>🔒 严格脱敏保障：环境变量仅检测是否已配置（<code>SET</code> / <code>MISSING</code>），绝不读取、传输或展示任何密钥明文。</span>
-      </div>
-
-      <div class="stat-grid">
-        <div class="stat-card">
-          <div class="stat-label">就绪能力</div>
-          <div class="stat-value" style="color:var(--green);">${activeProj.ready_count}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">缺失 / 未就绪</div>
-          <div class="stat-value" style="color:${activeProj.missing_count > 0 ? "var(--red)" : "var(--ink)"};">${activeProj.missing_count}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">项目配置 (profile.toml)</div>
-          <div style="margin-top:6px;">
-            ${activeProj.profile_exists ? `<span class="badge badge-ok">已初始化</span>` : `<span class="badge badge-warn">未初始化</span>`}
-            <span class="badge badge-neutral" style="margin-left:4px;">${escapeHtml(activeProj.mode)}</span>
+      <div class="cap-summary-row">
+        <div class="metric-group">
+          <div class="metric-item">
+            <span class="metric-label">就绪</span>
+            <span class="metric-value text-ok">${activeProj.ready_count}</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">缺失</span>
+            <span class="metric-value ${activeProj.missing_count > 0 ? "text-fail" : ""}">${activeProj.missing_count}</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">配置</span>
+            <span class="metric-text">${activeProj.profile_exists ? "已初始化" : "未初始化"} · <span class="mono muted">${escapeHtml(activeProj.mode)}</span></span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">OKF 大脑</span>
+            <span class="metric-text">${brainText}</span>
           </div>
         </div>
-        <div class="stat-card">
-          <div class="stat-label">OKF 项目大脑</div>
-          <div style="margin-top:6px;">${brainBadge}</div>
-        </div>
+        <button type="button" id="copyDoctorCmdBtn" class="btn btn-sm">${ICONS.copy}<span>复制 doctor 命令</span></button>
       </div>
 
-      <div class="cap-grid">
-        ${(activeProj.capabilities || [])
-          .map((cap) => {
-            const statusBadge = cap.ok
-              ? `<span class="badge badge-ok">READY</span>`
-              : cap.configured
-              ? `<span class="badge badge-fail">MISSING</span>`
-              : `<span class="badge badge-warn">UNDEFINED</span>`;
+      <table class="ledger-table">
+        <thead>
+          <tr>
+            <th style="width:180px;">能力</th>
+            <th style="width:240px;">依赖检查</th>
+            <th style="width:220px;">关联流程</th>
+            <th style="width:100px;">状态</th>
+            <th>说明与修复建议</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${(activeProj.capabilities || [])
+            .map((cap) => {
+              const statusHtml = cap.ok
+                ? `<span class="gate-pill pill-ok"><span class="s-dot dot-ok"></span><span>就绪</span></span>`
+                : cap.configured
+                ? `<span class="gate-pill pill-fail"><span class="s-dot dot-fail"></span><span>缺失</span></span>`
+                : `<span class="gate-pill pill-warn"><span class="s-dot dot-warn"></span><span>未定义</span></span>`;
 
-            const checks = [];
-            if (cap.cmd_binary) {
-              checks.push(
-                `<span class="badge badge-mono ${cap.cmd_ok ? "badge-ok" : "badge-fail"}">cmd: ${escapeHtml(cap.cmd_binary)} = ${cap.cmd_ok ? "OK" : "MISSING"}</span>`
-              );
-            }
-            for (const envItem of cap.env_checks || []) {
-              checks.push(
-                `<span class="badge badge-mono ${envItem.present ? "badge-ok" : "badge-fail"}">env: ${escapeHtml(envItem.name)} = ${envItem.present ? "SET" : "MISSING"}</span>`
-              );
-            }
-            const usedBy = (cap.used_by_flows || []).length
-              ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--ink-muted);"><span>关联流程:</span>${cap.used_by_flows
-                  .map((fid) => `<span class="badge badge-mono badge-neutral">${escapeHtml(fid)}</span>`)
-                  .join("")}</div>`
-              : "";
+              const checks = [];
+              if (cap.cmd_binary) {
+                checks.push(
+                  `<div class="status-inline mono" style="font-size:12px;"><span class="s-dot ${cap.cmd_ok ? "dot-ok" : "dot-fail"}"></span><span>${escapeHtml(cap.cmd_binary)}</span><span class="muted">${cap.cmd_ok ? "已安装" : "未找到"}</span></div>`
+                );
+              }
+              for (const envItem of cap.env_checks || []) {
+                checks.push(
+                  `<div class="status-inline mono" style="font-size:12px;"><span class="s-dot ${envItem.present ? "dot-ok" : "dot-fail"}"></span><span>$${escapeHtml(envItem.name)}</span><span class="muted">${envItem.present ? "SET" : "MISSING"}</span></div>`
+                );
+              }
 
-            return `
-              <div class="cap-card">
-                <div class="cap-card-head">
-                  <span class="cap-card-id">${escapeHtml(cap.id)}</span>
-                  ${statusBadge}
-                </div>
-                <div style="font-size:13px;color:var(--ink-secondary);">${escapeHtml(cap.description)}</div>
-                <div class="cap-checks">${checks.join("") || `<span class="badge badge-neutral">无外部依赖</span>`}</div>
-                ${usedBy}
-                ${!cap.ok && cap.hint ? `<div class="cap-hint">💡 ${escapeHtml(cap.hint)}</div>` : ""}
-              </div>
-            `;
-          })
-          .join("")}
+              const usedBy = (cap.used_by_flows || []).length
+                ? `<span class="mono muted" style="font-size:12px;">${escapeHtml(cap.used_by_flows.join(" · "))}</span>`
+                : `<span class="muted">—</span>`;
+
+              return `
+                <tr>
+                  <td class="mono" style="font-weight:500;">${escapeHtml(cap.id)}</td>
+                  <td><div style="display:flex;flex-direction:column;gap:4px;">${checks.join("") || `<span class="muted">无外部依赖</span>`}</div></td>
+                  <td>${usedBy}</td>
+                  <td>${statusHtml}</td>
+                  <td>
+                    <div>${escapeHtml(cap.description)}</div>
+                    ${!cap.ok && cap.hint ? `<div class="muted" style="font-size:12px;margin-top:4px;">${escapeHtml(cap.hint)}</div>` : ""}
+                  </td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+
+      <div class="cap-section-head">
+        <span class="section-label" style="margin:0;">项目环境摘要</span>
       </div>
-
-      <div class="panel" style="margin-top:18px;">
-        <div class="panel-head">
-          <span>项目环境摘要</span>
-          <button type="button" id="copyDoctorCmdBtn" class="copy-mini-btn">复制 doctor 命令</button>
-        </div>
-        <div class="panel-body">
-          <div class="kv-table" style="border-bottom:0;margin-bottom:0;padding-bottom:0;">
-            <div class="kv-row"><span class="kv-key">账本路径</span><span class="kv-val badge-mono">${escapeHtml(activeProj.flow_root)}</span></div>
-            <div class="kv-row"><span class="kv-key">仓库目录</span><span class="kv-val badge-mono">${escapeHtml(activeProj.repo_dir)}</span></div>
-            <div class="kv-row"><span class="kv-key">语言 / 栈</span><span class="kv-val">${escapeHtml(activeProj.languages.join(", "))} · ${escapeHtml(activeProj.stack)}</span></div>
-            <div class="kv-row"><span class="kv-key">基线 / 平台</span><span class="kv-val badge-mono">${escapeHtml(activeProj.base_branch)} · ${escapeHtml(activeProj.provider)}</span></div>
-          </div>
-        </div>
+      <div class="env-kv-grid">
+        <div class="env-kv-cell"><span class="muted">账本路径</span><span class="mono">${escapeHtml(activeProj.flow_root)}</span></div>
+        <div class="env-kv-cell"><span class="muted">仓库目录</span><span class="mono">${escapeHtml(activeProj.repo_dir)}</span></div>
+        <div class="env-kv-cell"><span class="muted">语言 / 栈</span><span>${escapeHtml(activeProj.languages.join(", "))} · ${escapeHtml(activeProj.stack)}</span></div>
+        <div class="env-kv-cell"><span class="muted">基线 / 平台</span><span class="mono">${escapeHtml(activeProj.base_branch)} · ${escapeHtml(activeProj.provider)}</span></div>
       </div>
     `;
 
-    $("doctorProjSelect").addEventListener("change", (e) => {
-      state.doctorProjectId = e.target.value;
+    bindSelect("doctorProjDropdown", (val) => {
+      state.doctorProjectId = val;
       state.doctorFlowId = "";
       if (!updateHash(`capabilities/${encodeURIComponent(state.doctorProjectId)}`)) {
         loadCurrentTab();
       }
     });
 
-    $("doctorFlowSelect").addEventListener("change", (e) => {
-      state.doctorFlowId = e.target.value;
+    bindSelect("doctorFlowDropdown", (val) => {
+      state.doctorFlowId = val;
       const suffix = state.doctorFlowId ? `/${encodeURIComponent(state.doctorFlowId)}` : "";
       if (!updateHash(`capabilities/${encodeURIComponent(state.doctorProjectId)}${suffix}`)) {
         loadCurrentTab();
@@ -1268,17 +1401,28 @@
   }
 
   /* ==================== THEME & GLOBAL CONTROLS ==================== */
+  function syncThemeIcon() {
+    const isDark = document.documentElement.dataset.theme === "dark";
+    const icon = $("themeIcon");
+    if (!icon) return;
+    icon.innerHTML = isDark
+      ? `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>`
+      : `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`;
+  }
+
   function initTheme() {
     const saved = localStorage.getItem("okf_flow_ui_theme");
     if (saved === "dark" || saved === "light") {
       document.documentElement.dataset.theme = saved;
     }
+    syncThemeIcon();
   }
 
   function toggleTheme() {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
     localStorage.setItem("okf_flow_ui_theme", next);
+    syncThemeIcon();
   }
 
   function toggleAutoRefresh() {
@@ -1294,6 +1438,8 @@
   }
 
   function bindGlobalEvents() {
+    document.addEventListener("click", () => closeAllSelects());
+
     window.addEventListener("hashchange", () => {
       if (state.suppressNextHashLoad) {
         state.suppressNextHashLoad = false;
@@ -1314,6 +1460,7 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        closeAllSelects();
         closeRunDrawer();
         return;
       }
