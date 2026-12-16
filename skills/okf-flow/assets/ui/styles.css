@@ -1597,6 +1597,281 @@ input:focus-visible,
   display: none !important;
 }
 
+/* ==================== COMPACT ARCHITECTURAL PROJECT TELEMETRY DECK ==================== */
+.proj-deck {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.proj-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 16px 12px;
+  min-height: 68px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--proj-bg, var(--surface));
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.proj-card.tone-pine { --proj-tone: #136f63; --proj-bg: #f3f9f8; }
+.proj-card.tone-amber { --proj-tone: #b87333; --proj-bg: #fbf7f1; }
+.proj-card.tone-slate { --proj-tone: #3c6997; --proj-bg: #f3f7fc; }
+.proj-card.tone-indigo { --proj-tone: #5e569c; --proj-bg: #f6f5fb; }
+
+:root[data-theme="dark"] .proj-card.tone-pine { --proj-bg: #182326; }
+:root[data-theme="dark"] .proj-card.tone-amber { --proj-bg: #221f1c; }
+:root[data-theme="dark"] .proj-card.tone-slate { --proj-bg: #18202b; }
+:root[data-theme="dark"] .proj-card.tone-indigo { --proj-bg: #1d1c29; }
+
+/* Faint architectural blueprint corner grid watermark */
+.proj-card::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 96px;
+  height: 44px;
+  background-image: radial-gradient(color-mix(in srgb, var(--proj-tone) 26%, transparent) 1px, transparent 1px);
+  background-size: 9px 9px;
+  opacity: 0.45;
+  pointer-events: none;
+  mask-image: linear-gradient(135deg, transparent 22%, #000 100%);
+  -webkit-mask-image: linear-gradient(135deg, transparent 22%, #000 100%);
+}
+
+.proj-card:hover {
+  border-color: var(--hairline-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+}
+
+.proj-card.active {
+  background: #14363a;
+  border-color: #14363a;
+  color: #f3fbfa;
+  box-shadow: 0 8px 20px rgba(20, 54, 58, 0.22);
+}
+
+.proj-card.active::after {
+  background-image: radial-gradient(rgba(223, 168, 91, 0.34) 1px, transparent 1px);
+  opacity: 0.55;
+}
+
+.proj-card-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.proj-card-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 600;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proj-check-ico {
+  display: inline-flex;
+  color: #dfa85b;
+  flex-shrink: 0;
+}
+
+.proj-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.proj-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+.proj-telemetry.ok { background: var(--green-bg); color: var(--green-ink); }
+.proj-telemetry.warn { background: var(--amber-bg); color: var(--amber-ink); }
+.proj-telemetry.active-run { background: var(--blue-bg); color: var(--blue-ink); }
+
+.proj-card.active .proj-telemetry {
+  background: rgba(255, 255, 255, 0.13);
+  color: rgba(243, 251, 250, 0.92);
+}
+
+.proj-card-foot {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.proj-card.active .proj-card-foot {
+  color: rgba(243, 251, 250, 0.74);
+}
+
+.proj-card-env {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* ==================== SEQUENCE & DETAIL CAUSALITY ENHANCEMENTS ==================== */
+.step-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.step-chevron {
+  color: var(--ink-muted);
+  opacity: 0.4;
+  flex-shrink: 0;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.flow-item:hover .step-chevron,
+.flow-item.active .step-chevron,
+.step-row:hover .step-chevron,
+.step-row.active .step-chevron {
+  opacity: 0.9;
+  transform: translateX(2px);
+  color: var(--accent-ink);
+}
+
+.step-cond-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  background: var(--violet-bg);
+  color: var(--violet-ink);
+}
+
+.section-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.link-inline {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.link-inline:hover {
+  text-decoration: underline;
+}
+
+.mini-var-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.mini-var-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.mini-var-key {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
+.mini-var-val {
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+/* ==================== VARIABLES & CAPABILITIES CENTER ==================== */
+.var-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.var-key-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.var-key-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.var-override-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue-ink);
+}
+
+.ledger-table tbody tr.row-highlight {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 @media (max-width: 1120px) {
   .phase-board {
     grid-template-columns: repeat(2, minmax(0, 1fr));

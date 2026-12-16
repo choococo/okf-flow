@@ -218,9 +218,11 @@ def collect_overview_data(
     flow_roots: list[tuple[Path, dict[str, Any] | None]],
     *,
     project_id: str | None = None,
+    global_vars_path: Path | None = None,
 ) -> dict[str, Any]:
     catalog = build_project_catalog(engine, flow_roots)
     local_now = engine.now_utc().astimezone()
+    g_vars = engine.load_global_vars(global_vars_path)
     projects_out: list[dict[str, Any]] = []
     total_flows = 0
     total_steps = 0
@@ -302,6 +304,21 @@ def collect_overview_data(
                 }
             )
 
+        cap_report = _evaluate_project_capabilities(engine, resolved, profile, flow_id=None)
+        caps = cap_report["capabilities"]
+        cap_status = {
+            c["id"]: {"ok": bool(c["ok"]), "configured": bool(c.get("configured", True))} for c in caps
+        }
+        ready_cap_count = sum(1 for c in caps if c["ok"])
+        missing_cap_count = len(caps) - ready_cap_count
+        layered_vars = engine.evaluate_layered_vars(
+            resolved,
+            profile,
+            global_vars=g_vars,
+            flows=flows_map,
+            capabilities=caps,
+        )
+
         total_flows += len(flows_list)
         total_steps += proj_step_count
         projects_out.append(
@@ -324,6 +341,11 @@ def collect_overview_data(
                 "closed_runs": closed_runs,
                 "flow_count": len(flows_list),
                 "total_steps": proj_step_count,
+                "ready_capabilities": ready_cap_count,
+                "missing_capabilities": missing_cap_count,
+                "capability_status": cap_status,
+                "var_count": len(layered_vars),
+                "vars": layered_vars,
                 "flows": flows_list,
             }
         )
@@ -399,10 +421,13 @@ def collect_doctor_data(
     *,
     project_id: str | None = None,
     flow_id: str | None = None,
+    global_vars_path: Path | None = None,
 ) -> dict[str, Any]:
     catalog = build_project_catalog(engine, flow_roots)
     all_projects_meta = [{"id": item["id"], "name": item["name"]} for item in catalog]
     local_now = engine.now_utc().astimezone()
+    resolved_gvars_path = global_vars_path or engine.resolve_global_vars_path()
+    g_vars = engine.load_global_vars(resolved_gvars_path)
     projects_out: list[dict[str, Any]] = []
     ready_caps = 0
     missing_caps = 0
@@ -437,6 +462,19 @@ def collect_doctor_data(
         proj_missing = len(caps) - proj_ready
         ready_caps += proj_ready
         missing_caps += proj_missing
+        layered_vars = engine.evaluate_layered_vars(
+            resolved,
+            profile,
+            global_vars=g_vars,
+            capabilities=caps,
+        )
+        var_counts = {
+            "total": len(layered_vars),
+            "project": sum(1 for v in layered_vars if v["scope"] == "project"),
+            "global": sum(1 for v in layered_vars if v["scope"] == "global"),
+            "env": sum(1 for v in layered_vars if v["scope"] == "env"),
+            "builtin": sum(1 for v in layered_vars if v["scope"] == "builtin"),
+        }
 
         projects_out.append(
             {
@@ -458,6 +496,10 @@ def collect_doctor_data(
                 "ready_count": proj_ready,
                 "missing_count": proj_missing,
                 "capabilities": caps,
+                "global_vars_path": str(resolved_gvars_path),
+                "global_vars_exists": resolved_gvars_path.is_file(),
+                "var_counts": var_counts,
+                "vars": layered_vars,
             }
         )
 
@@ -816,19 +858,24 @@ class OkfFlowUIRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/overview":
             project_id = (qs.get("project") or [""])[0].strip() or None
-            payload = collect_overview_data(engine, flow_roots, project_id=project_id)
+            gvars_path = engine.resolve_global_vars_path(self.server.registry_arg)
+            payload = collect_overview_data(
+                engine, flow_roots, project_id=project_id, global_vars_path=gvars_path
+            )
             self._send_json(HTTPStatus.OK, payload, head_only=head_only)
             return
 
         if path == "/api/doctor":
             project_id = (qs.get("project") or [""])[0].strip() or None
             flow_id = (qs.get("flow") or [""])[0].strip() or None
+            gvars_path = engine.resolve_global_vars_path(self.server.registry_arg)
             try:
                 payload = collect_doctor_data(
                     engine,
                     flow_roots,
                     project_id=project_id,
                     flow_id=flow_id,
+                    global_vars_path=gvars_path,
                 )
             except LookupError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)}, head_only=head_only)

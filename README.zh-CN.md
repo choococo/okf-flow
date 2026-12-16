@@ -22,15 +22,15 @@
 
 ## 本机只读 Web 控制台（`okf-flow ui`）
 
-零 Node.js 运行时依赖，执行 `python3 ~/.agents/skills/okf-flow/scripts/okf_flow.py ui --open` 即可拉起本机只读控制台（`http://127.0.0.1:8765`），一站式聚合 **4 列无横滚流程看板**、**三栏配置总览（竖向步骤轨道 + 5 态门禁 + TOML/Profile 源码切换）** 与 **脱敏能力预检中心（`doctor`）**：
+零 Node.js 运行时依赖，执行 `python3 ~/.agents/skills/okf-flow/scripts/okf_flow.py ui --open` 即可拉起本机只读控制台（`http://127.0.0.1:8765`），一站式聚合 **4 列无横滚流程看板**、**三栏配置总览（项目遥测卡 + 竖向步骤轨道 + 能力实时绿/红点 + 生效变量预览 + TOML/Profile 切换）** 与 **分层变量与能力中心（`[vars]` 优先级叠加 + 严格脱敏）**：
 
-| 配置总览（多项目 · 多 Flow · 5 态门禁 · L0–L3 风险路由） |
+| 配置总览（项目遥测卡 · 多 Flow · 能力实时状态 · 生效变量与风险路由） |
 | :---: |
 | ![okf-flow 配置总览](./docs/ui-overview.png) |
 
-| 流程看板（4 大阶段零横滚 · 支持列表视图与产物抽屉） | 能力与环境预检（严格脱敏，绝不展示明文密钥） |
+| 流程看板（4 大阶段零横滚 · 支持列表视图与产物抽屉） | 变量与能力中心（`project > global > builtin + $ENV` 严格脱敏） |
 | :---: | :---: |
-| ![okf-flow 流程看板](./docs/ui-board.png) | ![okf-flow 能力与环境预检](./docs/ui-capabilities.png) |
+| ![okf-flow 流程看板](./docs/ui-board.png) | ![okf-flow 变量与能力中心](./docs/ui-capabilities.png) |
 
 ## 核心特性
 

@@ -1668,6 +1668,97 @@ class OkfFlowTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_layered_vars_redaction_and_overview_live_telemetry(self) -> None:
+        run_cli("init-profile", "--root", str(self.root), "--repo-dir", str(self.repo), "--json")
+        reg_dir = self.repo.parent / "reg-vars-home"
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        reg_path = reg_dir / "registry.toml"
+        gvars_path = reg_dir / "vars.toml"
+
+        gvars_path.write_text(
+            "[vars]\n"
+            'staging_region = "cn-gz"\n'
+            'service_name = "global-default-svc"\n'
+            'global_token = "ghp_secretglobal1234567890"\n',
+            encoding="utf-8",
+        )
+        profile_path = self.root / "profile.toml"
+        profile_path.write_text(
+            profile_path.read_text(encoding="utf-8")
+            + "\n[vars]\n"
+            + 'service_name = "mall-api"\n'
+            + 'staging_url = "https://staging.mall.internal"\n'
+            + 'api_secret = "sk-proj-supersecretvalue999999"\n'
+            + 'db_ref = "$TEST_DB_DSN"\n',
+            encoding="utf-8",
+        )
+
+        # Evaluate via UI server endpoints using isolated registry & vars.toml
+        import http.client
+        import threading
+
+        import okf_flow_ui
+
+        server = okf_flow_ui.create_ui_server(
+            okf_flow,
+            host="127.0.0.1",
+            port=0,
+            root=str(self.root),
+            registry=str(reg_path),
+            quiet=True,
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def get_json(path: str) -> dict:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", path)
+                    resp = conn.getresponse()
+                    raw = resp.read().decode("utf-8")
+                    self.assertEqual(resp.status, 200, raw)
+                    return json.loads(raw)
+                finally:
+                    conn.close()
+
+            ov = get_json("/api/overview")
+            ov_raw = json.dumps(ov)
+            self.assertNotIn("secretglobal1234567890", ov_raw)
+            self.assertNotIn("supersecretvalue999999", ov_raw)
+            proj = ov["projects"][0]
+            self.assertIn("capability_status", proj)
+            self.assertIn("git", proj["capability_status"])
+            self.assertTrue(proj["capability_status"]["git"]["ok"])
+            self.assertGreaterEqual(proj["var_count"], 6)
+
+            doc = get_json("/api/doctor")
+            doc_raw = json.dumps(doc)
+            self.assertNotIn("secretglobal1234567890", doc_raw)
+            self.assertNotIn("supersecretvalue999999", doc_raw)
+            dproj = doc["projects"][0]
+            by_key = {v["key"]: v for v in dproj["vars"]}
+            # Project overrides global cleanly
+            self.assertEqual(by_key["service_name"]["scope"], "project")
+            self.assertEqual(by_key["service_name"]["value"], "mall-api")
+            self.assertIn("global", by_key["service_name"]["overrides"])
+            # Global default preserved
+            self.assertEqual(by_key["staging_region"]["scope"], "global")
+            self.assertEqual(by_key["staging_region"]["value"], "cn-gz")
+            # Sensitive keys redacted
+            self.assertTrue(by_key["api_secret"]["redacted"])
+            self.assertEqual(by_key["api_secret"]["value"], "***REDACTED***")
+            self.assertTrue(by_key["global_token"]["redacted"])
+            self.assertEqual(by_key["global_token"]["value"], "***REDACTED***")
+            # $ENV reference redacted
+            self.assertTrue(by_key["db_ref"]["redacted"])
+            self.assertIn("$TEST_DB_DSN", by_key["db_ref"]["value"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()

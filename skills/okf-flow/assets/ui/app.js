@@ -37,7 +37,9 @@
   const ICONS = {
     search: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>`,
     chevronDown: `<svg class="ui-select-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`,
+    chevronRight: `<svg class="step-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`,
     check: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+    checkCircle: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.2 10.8 14.5 15.8 9.5"/></svg>`,
     shield: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/></svg>`,
     copy: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     arrowLeft: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`,
@@ -63,10 +65,13 @@
     selectedFlowId: "",
     selectedStepId: "",
     detailMode: "detail", // detail | toml | profile
-    // Doctor state
+    // Doctor & Variables state
     doctorData: null,
     doctorProjectId: "",
     doctorFlowId: "",
+    highlightCapId: "",
+    varScopeFilter: "all", // all | project | global | env | builtin
+    varSearch: "",
     // Drawer state
     drawerOpen: false,
     drawerReqSeq: 0,
@@ -285,9 +290,14 @@
 
   /* ==================== ROUTING ==================== */
   function parseHash() {
-    const raw = (window.location.hash || "#/board").replace(/^#\/?/, "");
-    const parts = raw.split("/").filter(Boolean).map(safeDecode);
+    const rawFull = (window.location.hash || "#/board").replace(/^#\/?/, "");
+    const qIdx = rawFull.indexOf("?");
+    const pathPart = qIdx >= 0 ? rawFull.slice(0, qIdx) : rawFull;
+    const queryPart = qIdx >= 0 ? rawFull.slice(qIdx + 1) : "";
+    const qs = new URLSearchParams(queryPart);
+    const parts = pathPart.split("/").filter(Boolean).map(safeDecode);
     const tab = parts[0] || "board";
+    state.highlightCapId = "";
     if (tab === "overview") {
       state.tab = "overview";
       state.selectedProjectId = parts[1] || "";
@@ -297,6 +307,7 @@
       state.tab = "capabilities";
       state.doctorProjectId = parts[1] || "";
       state.doctorFlowId = parts[2] || "";
+      state.highlightCapId = qs.get("cap") || "";
     } else {
       state.tab = "board";
     }
@@ -917,34 +928,54 @@
     const proj = projects.find((p) => p.id === state.selectedProjectId) || projects[0];
     state.selectedProjectId = proj.id;
 
-    // Single compact subbar: project switcher (or single project name + path) — zero stacked boxes!
+    const totalFlowsCount = (data.summary && data.summary.flows) || projects.reduce((s, p) => s + p.flow_count, 0);
     if (leftHost) {
-      if (projects.length === 1) {
-        leftHost.innerHTML = `
-          <span class="subbar-title"><span class="subbar-accent-bar"></span><span>${escapeHtml(proj.name)}</span></span>
-          <span class="subbar-meta mono" title="${escapeHtml(proj.repo_dir)}">${escapeHtml(proj.repo_dir)}</span>
-        `;
-      } else {
-        leftHost.innerHTML = `
-          <div class="proj-switcher">
-            ${projects
-              .map(
-                (p) => `
-                  <button type="button" class="proj-pill-tab ${p.id === proj.id ? "active" : ""}" data-proj-id="${escapeHtml(p.id)}">
-                    <span>${escapeHtml(p.name)}</span>
-                    <span class="wb-count">${p.flow_count}</span>
-                  </button>
-                `
-              )
-              .join("")}
-          </div>
-        `;
-      }
+      leftHost.innerHTML = `
+        <span class="subbar-title"><span class="subbar-accent-bar"></span><span>配置总览</span></span>
+        <span class="subbar-meta num">${projects.length} 个项目 · ${totalFlowsCount} 个流程</span>
+      `;
     }
-
     if (metaHost) {
       metaHost.textContent = `${proj.mode} · ${proj.languages.join("/")} · ${proj.base_branch}`;
     }
+
+    // Original compact architectural telemetry cards (distinct from generic hill clipart)
+    const projThemes = ["tone-pine", "tone-amber", "tone-slate", "tone-indigo"];
+    const projStripHtml = `
+      <section class="proj-deck" aria-label="项目列表">
+        ${projects
+          .map((p, idx) => {
+            const isActive = p.id === proj.id;
+            const tone = projThemes[idx % projThemes.length];
+            const missingCaps = Number(p.missing_capabilities || 0);
+            const activeRuns = Number(p.active_runs || 0);
+            const healthHtml =
+              missingCaps > 0
+                ? `<span class="proj-telemetry warn" title="存在 ${missingCaps} 项缺失能力"><span class="s-dot dot-warn"></span><span>${missingCaps} 缺失</span></span>`
+                : `<span class="proj-telemetry ok" title="所有依赖能力就绪"><span class="s-dot dot-ok"></span><span>就绪</span></span>`;
+            const runTag =
+              activeRuns > 0
+                ? `<span class="proj-telemetry active-run">${activeRuns} 在办</span>`
+                : "";
+            return `
+              <button type="button" class="proj-card ${tone} ${isActive ? "active" : ""}" data-proj-id="${escapeHtml(p.id)}">
+                <div class="proj-card-head">
+                  <span class="proj-card-name">
+                    <span>${escapeHtml(p.name)}</span>
+                    ${isActive ? `<span class="proj-check-ico">${ICONS.checkCircle}</span>` : ""}
+                  </span>
+                  <span class="proj-card-badges">${runTag}${healthHtml}</span>
+                </div>
+                <div class="proj-card-foot">
+                  <span class="num">${p.flow_count} 流程 · ${p.total_steps} 操作 · ${p.var_count || 0} 变量</span>
+                  <span class="mono proj-card-env">${escapeHtml(p.base_branch)}</span>
+                </div>
+              </button>
+            `;
+          })
+          .join("")}
+      </section>
+    `;
 
     const q = state.overviewSearch.trim().toLowerCase();
     const visibleFlows = proj.flows.filter((f) => {
@@ -962,6 +993,7 @@
         : null;
 
     dyn.innerHTML = `
+      ${projStripHtml}
       <section class="workbench">
         <div class="wb-col">
           <div class="wb-head">
@@ -982,6 +1014,7 @@
                                 <div class="flow-item-meta">${f.step_count} 步 · ${f.source === "project" ? "自定义" : "内置"}</div>
                               </div>
                             </div>
+                            ${ICONS.chevronRight}
                           </div>
                         `
                       )
@@ -995,7 +1028,7 @@
         <div class="wb-col">
           <div class="wb-head">
             <span class="wb-title">操作序列 <span class="wb-count">${flow ? flow.step_count : 0}</span></span>
-            ${flow ? `<span class="wb-count">${escapeHtml(flow.filename)}</span>` : ""}
+            <span class="wb-count">${selectedStep ? `已选 ${escapeHtml(selectedStep.id)}` : flow ? escapeHtml(flow.filename) : ""}</span>
           </div>
           <div class="wb-body">
             <div class="step-list">
@@ -1005,9 +1038,12 @@
                       .map((st) => {
                         const isSel = selectedStep && selectedStep.id === st.id;
                         const num = String(st.index).padStart(2, "0");
-                        const subParts = [st.artifact];
-                        if (st.when && st.when !== "always") subParts.push(`when=${st.when}`);
-                        if (st.optional) subParts.push("可选");
+                        const condBadge =
+                          st.when && st.when !== "always"
+                            ? `<span class="step-cond-tag mono">when: ${escapeHtml(st.when)}</span>`
+                            : st.optional
+                            ? `<span class="step-cond-tag">可选</span>`
+                            : "";
                         return `
                           <div class="step-row ${isSel ? "active" : ""}" data-step-id="${escapeHtml(st.id)}">
                             <span class="step-num">${num}</span>
@@ -1015,10 +1051,14 @@
                               <div class="step-title-line">
                                 <span class="step-name">${escapeHtml(st.name)}</span>
                                 <span class="step-id">${escapeHtml(st.id)}</span>
+                                ${condBadge}
                               </div>
-                              <div class="step-sub">${escapeHtml(subParts.join(" · "))}</div>
+                              <div class="step-sub">${escapeHtml(st.artifact)}</div>
                             </div>
-                            ${gateInlineHtml(st.gate, st.gate_label)}
+                            <div class="step-tail">
+                              ${gateInlineHtml(st.gate, st.gate_label)}
+                              ${ICONS.chevronRight}
+                            </div>
                           </div>
                         `;
                       })
@@ -1031,7 +1071,7 @@
 
         <div class="wb-col wb-col-detail">
           <div class="wb-head">
-            <span class="wb-title">配置详情</span>
+            <span class="wb-title">${selectedStep ? `步骤详情 · ${escapeHtml(selectedStep.id)}` : "配置详情"}</span>
             <div class="seg-control">
               <button type="button" class="seg-btn ${state.detailMode === "detail" ? "active" : ""}" data-detail-mode="detail">详情</button>
               <button type="button" class="seg-btn ${state.detailMode === "toml" ? "active" : ""}" data-detail-mode="toml">TOML</button>
@@ -1045,7 +1085,7 @@
       </section>
     `;
 
-    document.querySelectorAll("[data-proj-id]").forEach((el) => {
+    dyn.querySelectorAll("[data-proj-id]").forEach((el) => {
       el.addEventListener("click", () => {
         state.selectedProjectId = el.dataset.projId;
         state.selectedFlowId = "";
@@ -1102,8 +1142,16 @@
 
     dyn.querySelectorAll("[data-jump-cap]").forEach((el) => {
       el.addEventListener("click", () => {
+        const cid = el.dataset.jumpCap || "";
         const flowPart = flow ? `/${encodeURIComponent(flow.id)}` : "";
-        updateHash(`capabilities/${encodeURIComponent(proj.id)}${flowPart}`);
+        const capQs = cid ? `?cap=${encodeURIComponent(cid)}` : "";
+        updateHash(`capabilities/${encodeURIComponent(proj.id)}${flowPart}${capQs}`);
+      });
+    });
+
+    dyn.querySelectorAll("[data-jump-vars]").forEach((el) => {
+      el.addEventListener("click", () => {
+        updateHash(`capabilities/${encodeURIComponent(proj.id)}`);
       });
     });
 
@@ -1152,6 +1200,9 @@
     }
 
     if (selectedStep) {
+      const stepVars = (proj.vars || []).filter(
+        (v) => Array.isArray(v.used_by_steps) && v.used_by_steps.includes(selectedStep.id)
+      );
       return `
         <button type="button" id="backToFlowBtn" class="back-link">${ICONS.arrowLeft}<span>返回流程总览</span></button>
         <div class="detail-heading">
@@ -1169,9 +1220,31 @@
           <div class="spec-row"><dt class="spec-dt">跳过策略</dt><dd class="spec-dd">${selectedStep.optional ? "可选阶段" : "必经阶段"}</dd></div>
         </dl>
         ${
+          stepVars.length
+            ? `
+              <div class="section-label-row">
+                <span class="section-label" style="margin:0;">关联变量</span>
+                <button type="button" class="link-inline" data-jump-vars="1">变量中心 →</button>
+              </div>
+              <div class="mini-var-list">
+                ${stepVars
+                  .map(
+                    (v) => `
+                      <div class="mini-var-row">
+                        <span class="mono mini-var-key">{{${escapeHtml(v.key)}}}</span>
+                        <span class="mono mini-var-val">${escapeHtml(v.value)}</span>
+                      </div>
+                    `
+                  )
+                  .join("")}
+              </div>
+            `
+            : ""
+        }
+        ${
           selectedStep.template_sections.length
             ? `
-              <div class="section-label">产物模板章节</div>
+              <div class="section-label" style="margin-top:16px;">产物模板章节</div>
               <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--ink-secondary);">
                 ${selectedStep.template_sections.map((s) => `<div>· ${escapeHtml(s.replace(/^#+\s*/, ""))}</div>`).join("")}
               </div>
@@ -1183,16 +1256,27 @@
 
     const kindNames = { dev: "开发交付", debug: "只读排查", sop: "专项 SOP" };
     const routing = proj.flow_routing || {};
+    const capStatusMap = proj.capability_status || {};
     const escalateEnabled = routing.escalate_on_sql !== false;
     const escalateTarget = routing.sql_auto_escalate_to || routing.default_flow || "development";
     const capsHtml = flow.requires.length
       ? flow.requires
-          .map(
-            (cid) =>
-              `<span class="gate-pill pill-accent mono cap-link" data-jump-cap="${escapeHtml(cid)}" title="查看能力预检">${escapeHtml(cid)}</span>`
-          )
+          .map((cid) => {
+            const st = capStatusMap[cid];
+            const isOk = st ? Boolean(st.ok) : true;
+            const pillCls = isOk ? "pill-ok" : "pill-fail";
+            const dotCls = isOk ? "dot-ok" : "dot-fail";
+            const tip = isOk ? `${cid} 已就绪（点击查看详情）` : `${cid} 缺失（点击查看修复建议）`;
+            return `<span class="gate-pill ${pillCls} mono cap-link" data-jump-cap="${escapeHtml(cid)}" title="${escapeHtml(tip)}"><span class="s-dot ${dotCls}"></span><span>${escapeHtml(cid)}</span></span>`;
+          })
           .join(" ")
       : `<span class="muted">无外部依赖</span>`;
+
+    const flowVars = (proj.vars || []).filter(
+      (v) =>
+        (Array.isArray(v.used_by_flows) && v.used_by_flows.includes(flow.id)) ||
+        v.scope === "project"
+    );
 
     return `
       <div class="detail-heading">
@@ -1205,8 +1289,32 @@
         <div class="spec-row"><dt class="spec-dt">流程类型</dt><dd class="spec-dd">${escapeHtml(kindNames[flow.kind] || flow.kind)}</dd></div>
         <div class="spec-row"><dt class="spec-dt">配置文件</dt><dd class="spec-dd mono">${escapeHtml(flow.filename)}</dd></div>
         <div class="spec-row"><dt class="spec-dt">步骤数量</dt><dd class="spec-dd num">${flow.step_count}</dd></div>
-        <div class="spec-row"><dt class="spec-dt">依赖能力</dt><dd class="spec-dd">${capsHtml}</dd></div>
+        <div class="spec-row"><dt class="spec-dt">依赖能力</dt><dd class="spec-dd" style="display:flex;flex-wrap:wrap;gap:6px;">${capsHtml}</dd></div>
       </dl>
+
+      ${
+        flowVars.length
+          ? `
+            <div class="section-label-row">
+              <span class="section-label" style="margin:0;">生效变量</span>
+              <button type="button" class="link-inline" data-jump-vars="1">查看全部 (${proj.var_count || flowVars.length}) →</button>
+            </div>
+            <div class="mini-var-list" style="margin-bottom:18px;">
+              ${flowVars
+                .slice(0, 5)
+                .map(
+                  (v) => `
+                    <div class="mini-var-row">
+                      <span class="mono mini-var-key">${escapeHtml(v.key)}</span>
+                      <span class="mono mini-var-val">${escapeHtml(v.value)}</span>
+                    </div>
+                  `
+                )
+                .join("")}
+            </div>
+          `
+          : ""
+      }
 
       <div class="section-label">风险分级与自动选模</div>
       <table class="routing-table">
@@ -1233,7 +1341,14 @@
     `;
   }
 
-  /* ==================== TAB 3: CAPABILITIES (FULL-WIDTH TABLE, ZERO DEAD VOID) ==================== */
+  /* ==================== TAB 3: VARIABLES & CAPABILITIES CENTER ==================== */
+  const VAR_SCOPE_META = {
+    project: { label: "项目 profile", cls: "pill-accent" },
+    global: { label: "全局 vars", cls: "pill-ok" },
+    env: { label: "环境变量", cls: "pill-warn" },
+    builtin: { label: "内置画像", cls: "pill-slate" },
+  };
+
   function renderCapabilities() {
     state.mountedTab = "capabilities";
     const data = state.doctorData;
@@ -1264,11 +1379,36 @@
         ? `<span class="status-inline"><span class="s-dot dot-warn"></span><span>目录缺失 (${escapeHtml(activeProj.okf_brain)})</span></span>`
         : `<span class="muted">未配置</span>`;
 
+    const allVars = activeProj.vars || [];
+    const vc = activeProj.var_counts || {
+      total: allVars.length,
+      project: allVars.filter((v) => v.scope === "project").length,
+      global: allVars.filter((v) => v.scope === "global").length,
+      env: allVars.filter((v) => v.scope === "env").length,
+      builtin: allVars.filter((v) => v.scope === "builtin").length,
+    };
+
+    const scopeTabs = [
+      { id: "all", label: "全部", count: vc.total },
+      { id: "project", label: "项目级", count: vc.project },
+      { id: "global", label: "全局级", count: vc.global },
+      { id: "env", label: "环境变量", count: vc.env },
+      { id: "builtin", label: "内置", count: vc.builtin },
+    ];
+
+    const vq = state.varSearch.trim().toLowerCase();
+    const visibleVars = allVars.filter((v) => {
+      if (state.varScopeFilter !== "all" && v.scope !== state.varScopeFilter) return false;
+      if (!vq) return true;
+      const hay = `${v.key} ${v.value} ${v.description} ${(v.used_by_flows || []).join(" ")} ${(v.used_by_steps || []).join(" ")}`.toLowerCase();
+      return hay.includes(vq);
+    });
+
     $("appMain").innerHTML = `
       <div class="subbar">
         <div class="subbar-left">
-          <span class="subbar-title">能力与环境预检</span>
-          <span class="privacy-caption">${ICONS.shield}<span>环境变量仅核验是否已配置，绝不读取或展示明文</span></span>
+          <span class="subbar-title"><span class="subbar-accent-bar"></span><span>变量与能力中心</span></span>
+          <span class="privacy-caption">${ICONS.shield}<span>敏感字段与 $ENV 仅核验存在性并自动脱敏，绝不展示明文</span></span>
         </div>
         <div class="subbar-right">
           ${renderSelectHtml({
@@ -1290,7 +1430,11 @@
       <div class="cap-summary-row">
         <div class="metric-group">
           <div class="metric-item">
-            <span class="metric-label">就绪</span>
+            <span class="metric-label">生效变量</span>
+            <span class="metric-value">${vc.total}</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">能力就绪</span>
             <span class="metric-value text-ok">${activeProj.ready_count}</span>
           </div>
           <div class="metric-item">
@@ -1298,7 +1442,7 @@
             <span class="metric-value ${activeProj.missing_count > 0 ? "text-fail" : ""}">${activeProj.missing_count}</span>
           </div>
           <div class="metric-item">
-            <span class="metric-label">配置</span>
+            <span class="metric-label">模式</span>
             <span class="metric-text">${activeProj.profile_exists ? "已初始化" : "未初始化"} · <span class="mono muted">${escapeHtml(activeProj.mode)}</span></span>
           </div>
           <div class="metric-item">
@@ -1307,6 +1451,86 @@
           </div>
         </div>
         <button type="button" id="copyDoctorCmdBtn" class="btn btn-sm">${ICONS.copy}<span>复制 doctor 命令</span></button>
+      </div>
+
+      <div class="cap-section-head var-section-head">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <span class="section-label" style="margin:0;">分层生效变量</span>
+          <div class="view-tabs">
+            ${scopeTabs
+              .map(
+                (t) => `
+                  <button type="button" class="view-tab ${state.varScopeFilter === t.id ? "active" : ""}" data-var-scope="${t.id}">
+                    <span>${t.label}</span>
+                    <span class="num">${t.count}</span>
+                  </button>
+                `
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="search-box" style="width:220px;">
+          <span class="search-icon">${ICONS.search}</span>
+          <input id="varSearchInput" class="search-input" type="search" placeholder="筛选变量名或流程..." value="${escapeHtml(state.varSearch)}" />
+          <span class="search-kbd">/</span>
+        </div>
+      </div>
+
+      <table class="ledger-table">
+        <thead>
+          <tr>
+            <th style="width:200px;">变量名</th>
+            <th style="width:240px;">生效值</th>
+            <th style="width:165px;">来源层</th>
+            <th style="width:210px;">关联流程 / 步骤</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            visibleVars.length
+              ? visibleVars
+                  .map((v) => {
+                    const sm = VAR_SCOPE_META[v.scope] || VAR_SCOPE_META.builtin;
+                    const overrideBadge =
+                      v.overrides && v.overrides.length
+                        ? `<span class="var-override-tag" title="覆盖低优先级层：${escapeHtml(v.overrides.join(", "))}">覆盖 ${escapeHtml(v.overrides[0])}</span>`
+                        : "";
+                    const valHtml = v.redacted
+                      ? `<span class="status-inline mono" style="font-size:12px;"><span class="s-dot ${v.status === "ok" ? "dot-ok" : "dot-fail"}"></span><span>${escapeHtml(v.value)}</span></span>`
+                      : `<span class="mono" style="font-size:12.5px;">${escapeHtml(v.value)}</span>`;
+                    const refs = [...(v.used_by_flows || []), ...(v.used_by_steps || [])];
+                    const refsHtml = refs.length
+                      ? `<span class="mono muted" style="font-size:12px;">${escapeHtml(refs.join(" · "))}</span>`
+                      : `<span class="muted">—</span>`;
+                    const copyToken = v.key.startsWith("$") ? v.key : `{{${v.key}}}`;
+                    return `
+                      <tr>
+                        <td>
+                          <button type="button" class="var-key-btn mono" data-copy-var="${escapeHtml(copyToken)}" title="点击复制 ${escapeHtml(copyToken)}">
+                            ${escapeHtml(v.key)}
+                          </button>
+                        </td>
+                        <td>${valHtml}</td>
+                        <td>
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="gate-pill ${sm.cls}">${sm.label}</span>
+                            ${overrideBadge}
+                          </div>
+                        </td>
+                        <td>${refsHtml}</td>
+                        <td class="muted" style="font-size:12.5px;">${escapeHtml(v.description || "")}</td>
+                      </tr>
+                    `;
+                  })
+                  .join("")
+              : `<tr><td colspan="5" class="muted" style="text-align:center;padding:18px;">暂无匹配变量，可在 <code class="mono">.okf-flow/profile.toml</code> 或 <code class="mono">~/.okf-flow/vars.toml</code> 的 <code class="mono">[vars]</code> 段定义</td></tr>`
+          }
+        </tbody>
+      </table>
+
+      <div class="cap-section-head">
+        <span class="section-label" style="margin:0;">能力与环境预检</span>
       </div>
 
       <table class="ledger-table">
@@ -1322,6 +1546,7 @@
         <tbody>
           ${(activeProj.capabilities || [])
             .map((cap) => {
+              const isHighlighted = state.highlightCapId && state.highlightCapId === cap.id;
               const statusHtml = cap.ok
                 ? `<span class="gate-pill pill-ok"><span class="s-dot dot-ok"></span><span>就绪</span></span>`
                 : cap.configured
@@ -1345,7 +1570,7 @@
                 : `<span class="muted">—</span>`;
 
               return `
-                <tr>
+                <tr class="${isHighlighted ? "row-highlight" : ""}" data-cap-row="${escapeHtml(cap.id)}">
                   <td class="mono" style="font-weight:500;">${escapeHtml(cap.id)}</td>
                   <td><div style="display:flex;flex-direction:column;gap:4px;">${checks.join("") || `<span class="muted">无外部依赖</span>`}</div></td>
                   <td>${usedBy}</td>
@@ -1367,14 +1592,15 @@
       <div class="env-kv-grid">
         <div class="env-kv-cell"><span class="muted">账本路径</span><span class="mono">${escapeHtml(activeProj.flow_root)}</span></div>
         <div class="env-kv-cell"><span class="muted">仓库目录</span><span class="mono">${escapeHtml(activeProj.repo_dir)}</span></div>
-        <div class="env-kv-cell"><span class="muted">语言 / 栈</span><span>${escapeHtml(activeProj.languages.join(", "))} · ${escapeHtml(activeProj.stack)}</span></div>
-        <div class="env-kv-cell"><span class="muted">基线 / 平台</span><span class="mono">${escapeHtml(activeProj.base_branch)} · ${escapeHtml(activeProj.provider)}</span></div>
+        <div class="env-kv-cell"><span class="muted">全局变量</span><span class="mono">${escapeHtml(activeProj.global_vars_path || "~/.okf-flow/vars.toml")} (${activeProj.global_vars_exists ? "已加载" : "未创建"})</span></div>
+        <div class="env-kv-cell"><span class="muted">基线 / 平台</span><span class="mono">${escapeHtml(activeProj.base_branch)} · ${escapeHtml(activeProj.provider)} · ${escapeHtml(activeProj.languages.join(", "))}</span></div>
       </div>
     `;
 
     bindSelect("doctorProjDropdown", (val) => {
       state.doctorProjectId = val;
       state.doctorFlowId = "";
+      state.highlightCapId = "";
       if (!updateHash(`capabilities/${encodeURIComponent(state.doctorProjectId)}`)) {
         loadCurrentTab();
       }
@@ -1382,15 +1608,42 @@
 
     bindSelect("doctorFlowDropdown", (val) => {
       state.doctorFlowId = val;
+      state.highlightCapId = "";
       const suffix = state.doctorFlowId ? `/${encodeURIComponent(state.doctorFlowId)}` : "";
       if (!updateHash(`capabilities/${encodeURIComponent(state.doctorProjectId)}${suffix}`)) {
         loadCurrentTab();
       }
     });
 
+    document.querySelectorAll("[data-var-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.varScopeFilter = btn.dataset.varScope;
+        renderCapabilities();
+      });
+    });
+
+    const vInput = $("varSearchInput");
+    if (vInput) {
+      bindImeSafeSearch(vInput, (val) => {
+        state.varSearch = val;
+        renderCapabilities();
+        const nextInput = $("varSearchInput");
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.setSelectionRange(val.length, val.length);
+        }
+      });
+    }
+
+    document.querySelectorAll("[data-copy-var]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        copyText(btn.dataset.copyVar, btn.dataset.copyVar);
+      });
+    });
+
     $("recheckDoctorBtn").addEventListener("click", () => {
       loadCurrentTab();
-      showToast("已完成能力重新检测");
+      showToast("已完成变量与能力重新检测");
     });
 
     $("copyDoctorCmdBtn").addEventListener("click", () => {
@@ -1398,6 +1651,13 @@
       const cmd = `python3 ~/.agents/skills/okf-flow/scripts/okf_flow.py doctor --root "${activeProj.flow_root}"${flowFlag}`;
       copyText(cmd, "doctor 命令");
     });
+
+    if (state.highlightCapId) {
+      const targetRow = document.querySelector(`[data-cap-row="${CSS.escape(state.highlightCapId)}"]`);
+      if (targetRow && typeof targetRow.scrollIntoView === "function") {
+        targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
   }
 
   /* ==================== THEME & GLOBAL CONTROLS ==================== */
@@ -1468,7 +1728,7 @@
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "/") {
-        const input = $("boardSearchInput") || $("overviewSearchInput");
+        const input = $("boardSearchInput") || $("overviewSearchInput") || $("varSearchInput");
         if (input) {
           e.preventDefault();
           input.focus();

@@ -1670,6 +1670,249 @@ def resolve_registry_path(registry_arg: str | None = None) -> Path:
     return (Path.home() / ".okf-flow" / "registry.toml").resolve()
 
 
+def resolve_global_vars_path(registry_arg: str | None = None) -> Path:
+    env_vars = os.environ.get("OKF_FLOW_VARS")
+    if env_vars:
+        return Path(env_vars).expanduser().resolve()
+    return (resolve_registry_path(registry_arg).parent / "vars.toml").resolve()
+
+
+_SENSITIVE_VAR_KEY_RE = re.compile(
+    r"(?i)(?:token|secret|password|passwd|api_?key|access_?key|private_?key|dsn|credential|cookie|auth)"
+)
+_SENSITIVE_VAR_VAL_RE = re.compile(
+    r"(?:github_pat_[A-Za-z0-9_]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{12,}|"
+    r"sk-[A-Za-z0-9_\-]{16,}|AKIA[0-9A-Z]{16}|(?i:bearer\s+[A-Za-z0-9._\-]{16,})|"
+    r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@)"
+)
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}")
+_ENV_REF_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
+
+
+def is_sensitive_var(key: str, value: str = "") -> bool:
+    return bool(_SENSITIVE_VAR_KEY_RE.search(key) or (value and _SENSITIVE_VAR_VAL_RE.search(value)))
+
+
+def load_global_vars(vars_path: Path | None = None) -> dict[str, str]:
+    """Load non-empty global defaults from `~/.okf-flow/vars.toml` (`[vars]` or top-level scalars)."""
+    path = vars_path or resolve_global_vars_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = load_toml_file(path)
+    except Exception:
+        return {}
+    raw_table = data.get("vars")
+    source_dict = raw_table if isinstance(raw_table, dict) else data
+    out: dict[str, str] = {}
+    for k, v in source_dict.items():
+        if isinstance(v, (dict, list)):
+            continue
+        key = str(k).strip()
+        if key:
+            out[key] = str(v)
+    return out
+
+
+def _collect_var_usage(
+    flows: dict[str, dict[str, Any]],
+    profile: dict[str, Any],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Return `(var_to_flows, var_to_steps)` from explicit `{{var}}` placeholders and built-in conventions."""
+    var_flows: dict[str, list[str]] = {}
+    var_steps: dict[str, list[str]] = {}
+
+    def _add(var_name: str, fid: str = "", sid: str = "") -> None:
+        if fid:
+            lst = var_flows.setdefault(var_name, [])
+            if fid not in lst:
+                lst.append(fid)
+        if sid:
+            slst = var_steps.setdefault(var_name, [])
+            if sid not in slst:
+                slst.append(sid)
+
+    # Implicit well-known bindings
+    builtin_step_hints = {
+        "base_branch": ["P5", "P8"],
+        "provider": ["P8"],
+        "tag_pattern": ["P8"],
+        "okf_brain": ["G1", "P5", "P8"],
+        "test_cmd": ["G4", "P7"],
+        "lint_cmd": ["G4", "P5"],
+        "staging_url": ["P6", "P7", "P11"],
+        "service_name": ["P7", "P11", "O1"],
+    }
+    for vname, sids in builtin_step_hints.items():
+        for sid in sids:
+            _add(vname, "", sid)
+
+    for fid, fdef in flows.items():
+        for m in _TEMPLATE_VAR_RE.finditer(str(fdef.get("description") or "")):
+            _add(m.group(1), fid, "")
+        for st in fdef.get("steps") or []:
+            sid = str(st.get("id") or "")
+            blob = " ".join(
+                [
+                    str(st.get("template_title") or ""),
+                    str(st.get("when") or ""),
+                    str(st.get("artifact") or ""),
+                    " ".join(str(x) for x in (st.get("template_sections") or [])),
+                ]
+            )
+            for m in _TEMPLATE_VAR_RE.finditer(blob):
+                _add(m.group(1), fid, sid)
+            if sid in ("P5", "P8"):
+                _add("base_branch", fid, "")
+            if sid == "P8":
+                _add("provider", fid, "")
+                _add("tag_pattern", fid, "")
+
+    hooks = profile.get("hooks") or {}
+    if isinstance(hooks, dict):
+        for hval in hooks.values():
+            if isinstance(hval, str):
+                for m in _TEMPLATE_VAR_RE.finditer(hval):
+                    _add(m.group(1), "", "hooks")
+    return var_flows, var_steps
+
+
+def evaluate_layered_vars(
+    flow_root: Path,
+    profile: dict[str, Any],
+    *,
+    global_vars: dict[str, str] | None = None,
+    flows: dict[str, dict[str, Any]] | None = None,
+    capabilities: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Compute effective layered variables (`builtin` < `global` < `project`, plus `env` bindings).
+
+    Never returns plaintext values for sensitive keys/values or `$ENV` references.
+    """
+    loaded_flows = flows if flows is not None else load_available_flows(flow_root)
+    var_flows, var_steps = _collect_var_usage(loaded_flows, profile)
+
+    proj_cfg = profile.get("project") or {}
+    wf_cfg = profile.get("_workflow") or {}
+    rel_cfg = profile.get("release") or {}
+
+    builtin_map: dict[str, tuple[str, str]] = {
+        "base_branch": (str(proj_cfg.get("base_branch") or "main"), "默认合并与代码评审基线分支"),
+        "provider": (str(rel_cfg.get("provider") or "github"), "CI / PR 发布平台"),
+        "mode": (str(wf_cfg.get("mode") or "enterprise"), "工作流门禁模式（enterprise / personal）"),
+        "stack": (str(proj_cfg.get("stack") or "backend"), "项目技术栈类型"),
+        "languages": (
+            ", ".join(str(x) for x in (proj_cfg.get("languages") or ["python"])),
+            "项目启用语言检查集",
+        ),
+        "tag_pattern": (str(rel_cfg.get("tag_pattern") or "test/{date}-{slug}"), "P8 测试发版 Tag 命名模板"),
+    }
+    okf_brain = str(proj_cfg.get("okf_brain") or "").strip()
+    if okf_brain:
+        builtin_map["okf_brain"] = (okf_brain, "关联的 OKF 项目大脑目录")
+
+    g_vars = dict(global_vars) if global_vars is not None else {}
+    raw_proj_vars = profile.get("vars")
+    p_vars: dict[str, str] = {}
+    if isinstance(raw_proj_vars, dict):
+        for k, v in raw_proj_vars.items():
+            if isinstance(v, (dict, list)):
+                continue
+            key = str(k).strip()
+            if key:
+                p_vars[key] = str(v)
+
+    ordered_keys: list[str] = []
+    for key in list(p_vars.keys()) + list(g_vars.keys()) + list(builtin_map.keys()):
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+
+    entries: list[dict[str, Any]] = []
+    seen_env_names: set[str] = set()
+
+    for key in ordered_keys:
+        overrides: list[str] = []
+        desc = ""
+        if key in p_vars:
+            scope = "project"
+            raw_val = p_vars[key]
+            if key in g_vars:
+                overrides.append("global")
+            if key in builtin_map:
+                overrides.append("builtin")
+                desc = builtin_map[key][1]
+        elif key in g_vars:
+            scope = "global"
+            raw_val = g_vars[key]
+            if key in builtin_map:
+                overrides.append("builtin")
+                desc = builtin_map[key][1]
+        else:
+            scope = "builtin"
+            raw_val, desc = builtin_map[key]
+
+        env_match = _ENV_REF_RE.match(raw_val.strip())
+        if env_match:
+            env_name = env_match.group(1)
+            seen_env_names.add(env_name)
+            present = bool(os.environ.get(env_name))
+            entries.append(
+                {
+                    "key": key,
+                    "scope": scope,
+                    "value": f"${env_name} · {'已配置 (脱敏)' if present else '未配置'}",
+                    "redacted": True,
+                    "status": "ok" if present else "missing",
+                    "overrides": overrides,
+                    "description": desc or f"引用本机环境变量 ${env_name}",
+                    "used_by_flows": var_flows.get(key, []),
+                    "used_by_steps": var_steps.get(key, []),
+                }
+            )
+            continue
+
+        sensitive = is_sensitive_var(key, raw_val)
+        entries.append(
+            {
+                "key": key,
+                "scope": scope,
+                "value": "***REDACTED***" if sensitive else raw_val,
+                "redacted": sensitive,
+                "status": "ok",
+                "overrides": overrides,
+                "description": desc or ("项目自定义变量" if scope == "project" else "全局默认变量"),
+                "used_by_flows": var_flows.get(key, []),
+                "used_by_steps": var_steps.get(key, []),
+            }
+        )
+
+    # Also surface capability-required env vars as redacted `env` entries
+    for cap in capabilities or []:
+        cap_flows = list(cap.get("used_by_flows") or [])
+        cap_id = str(cap.get("id") or "")
+        for env_item in cap.get("env_checks") or []:
+            ename = str(env_item.get("name") or "").strip()
+            if not ename or ename in seen_env_names:
+                continue
+            seen_env_names.add(ename)
+            present = bool(env_item.get("present"))
+            entries.append(
+                {
+                    "key": f"${ename}",
+                    "scope": "env",
+                    "value": "SET (已脱敏)" if present else "MISSING",
+                    "redacted": True,
+                    "status": "ok" if present else "missing",
+                    "overrides": [],
+                    "description": f"能力 `{cap_id}` 依赖的本机环境变量（绝不读取明文）",
+                    "used_by_flows": cap_flows,
+                    "used_by_steps": [],
+                }
+            )
+
+    return entries
+
+
 def load_registry(registry_path: Path | None = None) -> list[dict[str, Any]]:
     path = registry_path or resolve_registry_path()
     if not path.exists():
@@ -4922,6 +5165,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         brain_path = (repo_dir / okf_brain_cfg).resolve()
         brain_status = "ok" if (brain_path / "index.md").exists() else "missing"
 
+    global_vars_path = resolve_global_vars_path()
+    layered_vars = evaluate_layered_vars(
+        flow_root,
+        profile,
+        global_vars=load_global_vars(global_vars_path),
+        capabilities=cap_report["capabilities"],
+    )
+
     payload = {
         "ok": cap_report["ok"],
         "flow_root": str(flow_root),
@@ -4929,7 +5180,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "flow": args.flow or "",
         "okf_brain": okf_brain_cfg,
         "okf_brain_status": brain_status,
+        "global_vars_path": str(global_vars_path),
         "capabilities": cap_report["capabilities"],
+        "vars": layered_vars,
     }
     code = 0 if cap_report["ok"] else 1
     if args.json:
