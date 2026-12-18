@@ -1,7 +1,7 @@
 # okf-flow 架构设计文档（OKF-Native Agent Coding Workflow）
 
-> **版本**：v0.4.0（多 Flow 模板 + L0–L3 选模 + 5 态门禁 + `doctor` 能力预检 + 全局静态看板）  
-> **定位**：将 Open Knowledge Format (OKF v0.3) 的确定性导航、渐进式披露、分层叠加与分级沉淀理论，应用到多仓库、多 Worktree、多语言软件研发全生命周期的零依赖工作流引擎与 Agent Skills 套件。
+> **版本**：v0.6.0（多 Flow 模板 + L0–L3 选模 + 5 态门禁 + 本机只读 Web 控制台 + 分层变量中心 + 宿主无关 Swarm 共享黑板）  
+> **定位**：将 Open Knowledge Format (OKF v0.3/v0.4) 的确定性导航、渐进式披露、分层叠加与分级沉淀理论，应用到多仓库、多 Worktree、多 Worker、多语言软件研发全生命周期的零依赖工作流引擎与 Agent Skills 套件。
 
 ---
 
@@ -30,8 +30,9 @@
 | 仓库 | 职责边界 | 与 `okf-flow` 的协作方式 |
 | :--- | :--- | :--- |
 | **`okf-skill`** | 通用 OKF v0.3 知识协议、BM25F 离线搜索与记忆 Skills | 协议互通：`okf-flow` 产物完全符合 OKF v0.3，自动检测并调用 `okf` / `okf_check.py` 做 `--for-path` 召回与 `--security` 校验 |
-| **`okf-memory`** | 核心记忆引擎、CLI、MCP Server 与存储后端 | 可选增强：安装后用于 `recall --for-path`、`impact` 与 `changes` |
-| **`okf-graph`** | 纯前端 2D/3D 知识图谱工作台 | 可选消费：直接可视化任务 Run ↔ 改动模块 ↔ 知识节点的双链图谱 |
+| **`okf-memory`** | 核心记忆引擎、CLI、MCP Server、OKF v0.4 语义边与 `ConflictCandidate` 冲突治理 | 可选增强：提供 `recall --for-path`、`impact --strong-only` 与多 Worker 共享防冲突集体大脑 |
+| **`okf-harness`** | L1+L2 PageIndex+L3 向量混合检索与上下文编排引擎（MCP / A2A） | 可选增强：作为外部专业知识检索节点被单 Agent 或 Swarm Workers 调用 |
+| **`okf-graph`** | 纯前端 2D/3D/Cards 知识图谱工作台 | 可选消费：直接可视化任务 Run ↔ 改动模块 ↔ 语义边与知识节点的双链图谱 |
 | **`okf-flow`（本仓）** | **软件研发状态机、三层规范、多语言预设、GitHub Actions 流水线与 Coding Skills** | 独立安装（`install.sh` / `npx skills`），纯 Python 3 标准库零依赖 |
 
 ---
@@ -174,4 +175,5 @@ O2 结论（根因、影响面、建议动作、生产只读核对 SQL）
 
 - **Phase 1（已完成 v0.1–v0.3）**：零依赖 `okf_flow.py` 状态机 CLI、双轨 11 个 OKF 阶段 Playbook、4 套语言预设、个人/公司双模式、AC 需求完整度门禁、多平台发布引擎、宿主 Hook 硬拦截、跨工具全局项目注册表（`~/.okf-flow/registry.toml`）、`projects`/`finish`/`clean` 与 `board`（终端 + 单文件静态 HTML 看板）。
 - **Phase 2（已完成核心引擎 v0.4）**：单项目多 Flow 模板（`development` / `development-lite` / `debug` / `sql-delivery` + `.okf-flow/flows/*.toml` 自定义 SOP 步骤序列）、L0–L3 风险分级选模（含 SQL/migration 自动升格）、5 种阶段门禁态（`manual`/`conditional`/`on_demand`/`auto`/`deploy_verify` + `when` 条件触发）、`requires` 能力与环境变量脱敏预检（`doctor`）；后续按具体公司环境补插 `P5/P6/P7` 适配器。
-- **Phase 3（已完成 v0.5：`okf-flow ui` 本机只读控制台）**：纯 Python 3.9+ 标准库 `ThreadingHTTPServer` 托管模块化静态前端（零 Node.js 运行时依赖，默认 `127.0.0.1:8765`，严格只读 405 + 回环 Host 防护 + 路径/符号链接越界拦截 + 双重密钥脱敏），一站式交付「实时流程看板与产物抽屉预览 + 配置总览（三栏流程/操作序列/详情与 TOML 源码视图）+ 能力与环境预检中心」。后续按需接入 `okf-graph` 嵌入视图及公司定制适配器。
+- **Phase 3（已完成 v0.5：`okf-flow ui` 本机只读控制台与分层变量中心）**：纯 Python 3.9+ 标准库 `ThreadingHTTPServer` 托管模块化静态前端（零 Node.js 运行时依赖，默认 `127.0.0.1:8765`，严格只读 405 + 回环 Host 防护 + 路径/符号链接越界拦截 + 双重密钥脱敏），一站式交付「4 列零横滚流程看板与产物抽屉预览 + 柔和档位项目遥测卡与三栏配置总览（能力实时绿红徽标 + 生效变量预览）+ 统一『变量与能力』中心（`project > global (~/.okf-flow/vars.toml) > builtin + $ENV`）」。
+- **Phase 4（已完成 v0.6：宿主无关多 Worker Swarm 共享黑板与 Brief 协议）**：不重造宿主调度运行时，新增零依赖 `okf_flow.py swarm plan|status|claim|post|complete`（`fcntl` 文件锁防重复认领、`--from-spec` 按 `[[modules]]`/`AC-xx` 自动分片、生成面向 Antigravity `/swarm` / Claude Code / Codex / ZCode 的角色隔离 `briefs/*.md` 与公共 `board.md`），并在 `okf-flow ui` 看板卡片与详情抽屉实时呈现分片进度与阻塞流。后续按具体公司环境补插 `P5/P6/P7` 适配器与 `okf-graph` 嵌入视图。

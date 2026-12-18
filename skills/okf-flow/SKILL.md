@@ -5,13 +5,13 @@ description: >
   progressive-disclosure stage playbooks, multi-language presets (Python/Java/Go/TypeScript),
   code-level guardrails, and built-in GitHub Actions release pipeline. Use for structured
   coding workflows, multi-worktree task tracking, code review gates, or /okf-flow.
-argument-hint: "[status | next | check | advance | flows | doctor | board | ui | projects | finish | clean | guard | distill]"
+argument-hint: "[status | next | check | advance | flows | doctor | board | ui | swarm | projects | finish | clean | guard | distill]"
 license: MIT
 compatibility: >
   Works with Claude Code, Codex, Antigravity, WorkBuddy, CodeBuddy, and ZCode.
   Zero external dependencies; runs via bundled Python 3 stdlib script `scripts/okf_flow.py`.
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
   author: "okf-ecosystem"
 ---
 
@@ -52,7 +52,23 @@ Operate every engineering task through a deterministic, OKF-backed stage machine
 6. **Never skip required stages or human approval gates**: `--skip` works ONLY on optional stages declared in `profile.toml`; `approval_stages` always require explicit user confirmation before `--approved`.
 7. **Security hygiene**: Never write real API keys, tokens, passwords, or raw PII into run artifacts (`check` scans automatically).
 
-## 4. Companion Slash Commands
+## 4. Host-Agnostic Multi-Worker Swarm Blackboard (`swarm`)
+
+For parallel tasks in Antigravity `/swarm`, Claude Code Subagents/Teams, Codex, or ZCode, coordinate through the shared ledger under `.okf-flow/runs/<run-id>/swarm/` instead of private chatter:
+
+```bash
+# Plan sharded slices + generate copy-paste briefs under swarm/briefs/*.md
+python3 "<abs-path>/scripts/okf_flow.py" swarm plan --task "api:author:src/api/*" --task "ui:author:src/ui/*" --with-reviewer
+# Or derive slices automatically from profile [[modules]] / AC-xx in g1-scope.md:
+python3 "<abs-path>/scripts/okf_flow.py" swarm plan --from-spec --with-verifier --with-reviewer
+# Workers claim, post handoffs/blockers, and complete atomically (flock-protected):
+python3 "<abs-path>/scripts/okf_flow.py" swarm claim api --worker author-1 --worktree /path/to/wt
+python3 "<abs-path>/scripts/okf_flow.py" swarm post --worker author-1 --task api --kind handoff --message "API ready"
+python3 "<abs-path>/scripts/okf_flow.py" swarm complete api --worker author-1 --summary "Delivered API + tests"
+python3 "<abs-path>/scripts/okf_flow.py" swarm status
+```
+
+## 5. Companion Slash Commands
 
 - `/flow-start` — Initialize `profile.toml` or start a new `dev` run with OKF knowledge recall.
 - `/flow-next` — Load current stage playbook/DoD, run `check`, and advance safely.

@@ -1,6 +1,6 @@
 [project]
 name = "okf-flow"
-version = "0.5.0"
+version = "0.6.0"
 description = "Zero-dependency OKF-native agent coding workflow engine and cross-platform Agent Skills."
 readme = "README.md"
 license = { file = "LICENSE" }

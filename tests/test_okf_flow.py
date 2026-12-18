@@ -1759,6 +1759,275 @@ class OkfFlowTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_swarm_plan_claim_post_complete_and_ui_visibility(self) -> None:
+        reg_path = Path(self.tmp.name) / "swarm-registry.toml"
+        reg_env = {"OKF_FLOW_REGISTRY": str(reg_path), "OKF_FLOW_NO_REGISTRY": "0"}
+        self.assertEqual(
+            run_cli(
+                "init-profile",
+                "--root",
+                str(self.root),
+                "--repo-dir",
+                str(self.repo),
+                "--mode",
+                "personal",
+                "--json",
+                cwd=self.repo,
+                env=reg_env,
+            )[0],
+            0,
+        )
+        rc_s, start_data = run_cli(
+            "start",
+            "multi-worker-demo",
+            "--root",
+            str(self.root),
+            "--title",
+            "Multi-worker parallel delivery",
+            "--json",
+            cwd=self.repo,
+            env=reg_env,
+        )
+        self.assertEqual(rc_s, 0)
+        run_id = start_data["run_id"]
+
+        # 1. Plan explicit slices + read-only reviewer
+        rc_p, plan_data = run_cli(
+            "swarm",
+            "plan",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--task",
+            "api:author:src/api/*",
+            "--task",
+            "ui:author:src/ui/*",
+            "--with-reviewer",
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_p, 0)
+        self.assertEqual(plan_data["task_count"], 3)
+        by_id = {t["id"]: t for t in plan_data["tasks"]}
+        self.assertEqual(by_id["api"]["workspace_mode"], "share")
+        self.assertEqual(by_id["p5-reviewer"]["role"], "reviewer")
+        self.assertEqual(by_id["p5-reviewer"]["workspace_mode"], "inherit")
+        api_brief = (self.root / "runs" / run_id / "swarm" / "briefs" / "api.md").read_text(encoding="utf-8")
+        self.assertIn('workspace: "share"', api_brief)
+        self.assertIn("swarm claim api", api_brief)
+        rev_brief = (self.root / "runs" / run_id / "swarm" / "briefs" / "p5-reviewer.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("strict read-only", rev_brief)
+
+        # Duplicate plan without --force is rejected
+        self.assertEqual(
+            run_cli(
+                "swarm",
+                "plan",
+                "--root",
+                str(self.root),
+                "--run",
+                run_id,
+                "--task",
+                "api:author:src/api/*",
+                "--json",
+                cwd=self.repo,
+            )[0],
+            1,
+        )
+
+        # 2. Claim + double-claim guard
+        rc_c1, claim_data = run_cli(
+            "swarm",
+            "claim",
+            "api",
+            "--worker",
+            "author-1",
+            "--worktree",
+            "/tmp/wt-api",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_c1, 0)
+        self.assertEqual(claim_data["task"]["owner"], "author-1")
+        rc_c2, _ = run_cli(
+            "swarm",
+            "claim",
+            "api",
+            "--worker",
+            "author-2",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_c2, 1)
+
+        # 3. Blocker post marks slice blocked
+        rc_b, _ = run_cli(
+            "swarm",
+            "post",
+            "--worker",
+            "author-2",
+            "--task",
+            "ui",
+            "--kind",
+            "blocker",
+            "--message",
+            "Waiting for API schema",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_b, 0)
+
+        # 4. Complete api slice, verify UI /api/board & /api/run expose live swarm telemetry
+        rc_d1, done1_data = run_cli(
+            "swarm",
+            "complete",
+            "api",
+            "--worker",
+            "author-1",
+            "--summary",
+            "Delivered order endpoints and unit tests",
+            "--artifact",
+            "src/api/orders.py",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_d1, 0)
+        self.assertFalse(done1_data["summary"]["ready_for_review"])
+
+        server = okf_flow_ui.create_ui_server(
+            okf_flow, host="127.0.0.1", port=0, registry=str(reg_path), quiet=True
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+
+            def get_json(path: str) -> dict[str, object]:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", path)
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    return json.loads(resp.read().decode("utf-8"))
+                finally:
+                    conn.close()
+
+            board = get_json("/api/board?include_closed=1")
+            card = next(c for c in board["cards"] if c["run_id"] == run_id)
+            self.assertEqual(card["swarm"]["total"], 3)
+            self.assertEqual(card["swarm"]["done"], 1)
+            self.assertEqual(card["swarm"]["blocked"], 1)
+
+            qs = urlencode({"project": card["project_id"], "run_id": run_id})
+            detail = get_json(f"/api/run?{qs}")
+            self.assertEqual(detail["swarm"]["summary"]["done"], 1)
+            art_names = [a["name"] for a in detail["artifacts"]]
+            self.assertIn("swarm/board.md", art_names)
+            self.assertIn("swarm/briefs/api.md", art_names)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+        # 5. Complete remaining slices -> ready_for_review flips True
+        self.assertEqual(
+            run_cli(
+                "swarm",
+                "complete",
+                "ui",
+                "--worker",
+                "author-2",
+                "--summary",
+                "Wired UI table",
+                "--root",
+                str(self.root),
+                "--run",
+                run_id,
+                "--json",
+                cwd=self.repo,
+            )[0],
+            0,
+        )
+        rc_d3, done3_data = run_cli(
+            "swarm",
+            "complete",
+            "p5-reviewer",
+            "--worker",
+            "reviewer-1",
+            "--summary",
+            "Verified diff and AC matrix",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_d3, 0)
+        self.assertTrue(done3_data["summary"]["ready_for_review"])
+
+        rc_st, st_data = run_cli(
+            "swarm", "status", "--root", str(self.root), "--run", run_id, "--json", cwd=self.repo
+        )
+        self.assertEqual(rc_st, 0)
+        self.assertEqual(st_data["summary"]["done"], 3)
+
+    def test_swarm_plan_from_spec_ac_derivation(self) -> None:
+        self.assertEqual(
+            run_cli(
+                "init-profile",
+                "--root",
+                str(self.root),
+                "--repo-dir",
+                str(self.repo),
+                "--json",
+                cwd=self.repo,
+            )[0],
+            0,
+        )
+        rc_s, start_data = run_cli("start", "ac-swarm", "--root", str(self.root), "--json", cwd=self.repo)
+        self.assertEqual(rc_s, 0)
+        run_id = start_data["run_id"]
+        g1_path = self.root / "runs" / run_id / "g1-scope.md"
+        g1_path.write_text(
+            "---\ntype: flow-artifact\nstage: G1\n---\n# G1\n\n## AC\n- [ ] AC-01: Build parser\n- [ ] AC-02: Add tests\n",
+            encoding="utf-8",
+        )
+        rc_p, plan_data = run_cli(
+            "swarm",
+            "plan",
+            "--root",
+            str(self.root),
+            "--run",
+            run_id,
+            "--from-spec",
+            "--with-verifier",
+            "--json",
+            cwd=self.repo,
+        )
+        self.assertEqual(rc_p, 0)
+        ids = [t["id"] for t in plan_data["tasks"]]
+        self.assertEqual(ids, ["ac-01", "ac-02", "qa-verifier"])
+
 
 if __name__ == "__main__":
     unittest.main()

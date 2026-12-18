@@ -44,7 +44,8 @@ Zero Node.js runtime dependency — run `python3 skills/okf-flow/scripts/okf_flo
   - Project-specific hooks live in `profile.toml` while stage gates remain uniform across repos.
 - **Built-in GitHub Actions P8 release pipeline**: `gh-release plan | tag | watch | pr` (safe dry-run by default; validates green CI before opening PRs).
 - **Multi-flow templates, L0–L3 risk routing, 5-state gates & capability pre-flight (`flows` / `doctor`)**: Ships with `development`, `development-lite`, `debug`, and custom-step `sql-delivery` SOP (extensible via `.okf-flow/flows/*.toml`); auto-routes low-risk `L0`/`L1` changes to lean delivery and auto-escalates when diffs touch SQL/migrations; enforces `manual`/`conditional`/`on_demand`/`auto`/`deploy_verify` gates and secret-redacted `doctor` checks.
-- **Cross-tool global registry, Kanban board & local read-only Web UI (`projects` / `board` / `ui` / `finish` / `clean`)**: Aggregates runs across repos, worktrees, and AI tools (Codex, Antigravity, ZCode, Claude Code, Cursor, terminal) in `~/.okf-flow/registry.toml`; `board --open` exports a single-file HTML snapshot, while `ui --open` starts a zero-Node Python stdlib local read-only Web console (`http://127.0.0.1:8765`) uniting live Kanban + artifact previews, Orvia-style Config Overview (3-column flow/step/TOML explorer), and secret-redacted Capability & Environment (`doctor`) center.
+- **Cross-tool global registry, Kanban board & local read-only Web UI (`projects` / `board` / `ui` / `finish` / `clean`)**: Aggregates runs across repos, worktrees, and AI tools (Codex, Antigravity, ZCode, Claude Code, Cursor, terminal) in `~/.okf-flow/registry.toml`; `board --open` exports a single-file HTML snapshot, while `ui --open` starts a zero-Node Python stdlib local read-only Web console (`http://127.0.0.1:8765`) uniting live Kanban + artifact previews, Config Overview (3-column flow/step/TOML explorer), and secret-redacted Variables & Capabilities (`doctor`) center.
+- **Host-agnostic multi-worker Swarm blackboard & briefs (`swarm`)**: Coordinates parallel workers across **Antigravity `/swarm`, Claude Code Subagents/Teams, Codex, and ZCode** without reinventing a host scheduler — `swarm plan` (with `--from-spec` AC/module sharding and `--with-reviewer`/`--with-verifier`), `flock`-protected `swarm claim`, shared `swarm/board.md` handoff/blocker posts, `swarm complete`, self-contained `swarm/briefs/*.md`, and live slice progress in `okf-flow ui`.
 - **Code-level guardrails**: Blocks advancing with missing artifacts, unfilled `TODO` markers, or leaked secrets; blocks code edits in read-only stages; enforces read-only SQL validation (`SELECT`/`EXPLAIN` only) during test-data sampling and debugging.
 
 ---
@@ -90,7 +91,7 @@ python3 -m unittest discover -s tests -v
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for Conventional Commits and `pre-commit` guidelines.
 
-See [docs/user-guide.md](./docs/user-guide.md) for the hands-on user guide and [docs/architecture.md](./docs/architecture.md) for the complete architecture design.
+See [docs/user-guide.md](./docs/user-guide.md) for the hands-on user guide, [docs/architecture.md](./docs/architecture.md) for the complete architecture design, and [CHANGELOG.md](./CHANGELOG.md) for release history.
 
 ## License
 

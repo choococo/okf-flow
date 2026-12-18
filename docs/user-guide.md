@@ -254,7 +254,76 @@ $FLOW ui --port 8765
 $FLOW ui --root .okf-flow --port 8766
 ```
 
-控制台内置三大实时视图（所有 HTTP 写入方法一律返回 `405`，环境变量严格脱敏，状态推进仍由 CLI/Agent 门禁控制）：
-1. **流程看板（`#/board`）**：跨项目实时看板、KPI 筛选、阶段条、搜索（快捷键 `/`）、30s 自动刷新与侧滑详情抽屉（支持直接预览 `run.md` / `g1-scope.md` / `g2-spec.md` / `p5-review.md` 等阶段产物并一键复制 CLI 推进命令）。
-2. **配置总览（`#/overview`）**：跨项目卡片 + 三栏主从视图（流程列表 → 操作序列与 5 态门禁 → 配置详情 / 原始 TOML / 脱敏 `profile.toml` + L0–L3 风险路由表）。
-3. **能力与环境（`#/capabilities`）**：实时执行 `doctor` 能力预检、按流程过滤及 `okf_brain` 状态检测，绝不展示任何明文密钥。
+控制台内置三大实时视图（所有 HTTP 写入方法一律返回 `405`，环境变量与敏感变量严格脱敏，状态推进仍由 CLI/Agent 门禁控制）：
+1. **流程看板（`#/board`）**：4 列零横滚阶段看板、KPI 筛选、阶段条、列表视图切换、搜索（快捷键 `/`）、30s 自动刷新、**Swarm 多 Worker 进度徽标**，以及侧滑详情抽屉（支持直接预览 `run.md` / `g1-scope.md` / `g2-spec.md` / `p5-review.md` / `swarm/board.md` / `swarm/briefs/*.md` 并一键复制 CLI 推进命令）。
+2. **配置总览（`#/overview`）**：跨项目柔和档位遥测卡片 + 三栏主从视图（流程列表 → 竖向步骤轨道与 5 态门禁 / `when` 徽标 → 配置详情 / 能力实时绿红状态 / 生效变量预览 / 原始 TOML / 脱敏 `profile.toml` + L0–L3 风险路由表）；点击任意能力胶囊可一键跳转并高亮定位到变量与能力中心。
+3. **变量与能力（`#/capabilities`）**：合并展示 `doctor` 能力预检（按流程过滤与 `okf_brain` 状态检测）及 **四层分层变量中心**（支持按 `project / global / builtin / env` 作用域筛选与 `/` 快捷键检索，绝不展示任何明文密钥）。
+
+---
+
+## 十一、分层变量中心（`[vars]` 与 `~/.okf-flow/vars.toml`）
+
+多仓库日常开发经常需要区分“全局默认”和“单项目覆盖”（如 `okf_brain`、`test_cmd`、`lint_cmd`、`node_version`、`staging_url`）。`okf-flow` 提供四层确定性变量叠加（优先级从高到低）：
+
+> **项目 `[vars]`（`profile.toml`） > 全局 `[vars]`（`~/.okf-flow/vars.toml`） > 内置 Profile 字段（`builtin`） + `$ENV` 环境变量引用**
+
+```toml
+# 1. 全局默认：~/.okf-flow/vars.toml（可用 OKF_FLOW_VARS 覆盖路径）
+[vars]
+okf_brain = "/Users/you/.okf-profile"
+github_org = "your-org"
+python_runner = "uv run"
+```
+
+```toml
+# 2. 单项目覆盖：.okf-flow/profile.toml
+[vars]
+service_name = "order-api"
+test_cmd = "uv run pytest -q"
+lint_cmd = "uv run ruff check . && uv run ruff format --check ."
+db_ref = "$TEST_DB_DSN"    # 仅存 $ENV 引用名，UI/API 仅报 SET/MISSING，绝不泄露明文
+```
+
+- **安全脱敏铁律**：任何含 `token / secret / password / api_key / dsn / credential / cookie / auth` 的键名、常见 Token 格式值（如 `ghp_`、`sk-`、`AKIA`、`Bearer`）以及所有 `$ENV` 引用值在 `doctor` 与 `ui` 中均强制脱敏为 `***REDACTED***` 或仅显示引用状态。
+
+---
+
+## 十二、多 Worker Swarm 共享黑板与 Brief 协同（`swarm`）
+
+当一个复杂需求需要在 **Antigravity `/swarm`、Claude Code Subagents / Agent Teams、Codex 或 ZCode** 里拆分给多个并行 Agent 同时开发时，**不要靠零散私聊传话**——直接用 `okf_flow.py swarm` 在当前任务下建立共享黑板与隔离 Brief：
+
+```bash
+# 1. 规划并行分片（可手动指定 id[:role[:scope]]，或 --from-spec 从 [[modules]] / AC-xx 自动派生）
+$FLOW swarm plan \
+  --task "api:author:src/api/*" \
+  --task "ui:author:src/ui/*" \
+  --with-verifier \
+  --with-reviewer
+
+# 或直接按 G1/G2 里的 AC-01/AC-02 或 profile [[modules]] 自动分片：
+$FLOW swarm plan --from-spec --with-reviewer
+```
+
+执行后会在 `.okf-flow/runs/<run-id>/swarm/` 下生成：
+- **`board.md`**：所有人与 Agent 共读的公开黑板（分片状态表 + 按时间追加的交接/决策/阻塞流）；
+- **`tasks.json`**：带 `fcntl` 文件锁保护的结构化分片状态文件（防并发踩踏与重复认领）；
+- **`briefs/<task-id>.md`**：可直接复制给各宿主 Worker 的标准任务书（`author` 建议独立工作区 `workspace: "share"` / `git worktree`、`reviewer`/`verifier` 强制只读 `inherit`，并自带 `okf-memory` 防冲突写入约束）。
+
+各 Worker 在推进过程中只需执行 3 条标准命令：
+
+```bash
+# 2. 认领分片（已被他人认领时默认返回退出码 1 防冲突，除非 --force）
+$FLOW swarm claim api --worker author-1 --worktree /path/to/wt-api
+
+# 3. 公开汇报交接、决策或阻塞（--kind blocker 会自动把分片标为 blocked）
+$FLOW swarm post --worker author-1 --task api --kind handoff --message "订单接口与单测就绪，UI 可联调"
+$FLOW swarm post --worker author-2 --task ui --kind blocker --message "等待 /api/orders 响应字段确认"
+
+# 4. 标记分片完成（全部分片完成时自动在 run.md 记录 ready for P5 review）
+$FLOW swarm complete api --worker author-1 --summary "完成订单 API 与 12 项单测" --artifact src/api/orders.py
+
+# 5. 随时查看整体进度（也可在 `okf-flow ui` 的看板卡片与详情抽屉实时查看）
+$FLOW swarm status
+```
+
+> **生态分工**：`okf-flow` 负责跨宿主的多 Worker 分片台账与阶段门禁，`okf-memory` 负责多 Worker 共享且防冲突（`ConflictCandidate`）的集体大脑，`okf-harness` 通过 MCP / A2A 提供专业混合检索——无需另起炉灶维护单独的调度框架。

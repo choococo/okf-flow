@@ -1,7 +1,7 @@
 {
   "name": "okf-flow",
   "displayName": "OKF Flow",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Zero-dependency OKF-Native Agent Coding Workflow with deterministic stage gates (G1-P8 + O1-O2), multi-language presets (Python/Java/Go/TypeScript), code-level guardrails, and built-in GitHub Actions release pipeline.",
   "author": {
     "name": "okf-ecosystem",

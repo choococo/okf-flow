@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""okf_flow_ui.py — Zero-dependency local read-only Web console for okf-flow (v0.5.0).
+"""okf_flow_ui.py — Zero-dependency local read-only Web console for okf-flow (v0.6.0).
 
 Serves a modular static SPA (`skills/okf-flow/assets/ui/`) and read-only JSON APIs
 backed directly by the live `okf_flow` engine on loopback `127.0.0.1:8765`.
@@ -571,25 +571,45 @@ def collect_run_detail(
     stage = str(meta.get("stage") or card["stage"]).upper()
     step_spec = engine.resolve_step_spec(stage, meta, profile, flow_def=flow_def)
 
-    md_files: list[Path] = [run_md]
+    md_files: list[tuple[str, Path]] = [("run.md", run_md)]
     for p in sorted(rdir.glob("*.md")):
         if p.name == "run.md" or not p.is_file():
             continue
         if not _is_contained_in(p, rdir):
             continue
-        md_files.append(p)
+        md_files.append((p.name, p))
+
+    swarm_dir = rdir / "swarm"
+    swarm_board = swarm_dir / "board.md"
+    if swarm_board.is_file() and _is_contained_in(swarm_board, rdir):
+        md_files.append(("swarm/board.md", swarm_board))
+    briefs_dir = swarm_dir / "briefs"
+    if briefs_dir.is_dir() and _is_contained_in(briefs_dir, rdir):
+        for bp in sorted(briefs_dir.glob("*.md")):
+            if bp.is_file() and _is_contained_in(bp, rdir):
+                md_files.append((f"swarm/briefs/{bp.name}", bp))
 
     artifacts: list[dict[str, Any]] = []
-    for p in md_files:
+    for label, p in md_files:
         content, truncated, size = _safe_read_text(p, max_chars=MAX_ARTIFACT_CHARS)
         artifacts.append(
             {
-                "name": p.name,
+                "name": label,
                 "content": content,
                 "truncated": truncated,
                 "size": size,
             }
         )
+
+    swarm_state = engine.load_swarm_state(rdir)
+    swarm_summary = engine.summarize_run_swarm(rdir)
+    swarm_detail: dict[str, Any] | None = None
+    if swarm_state and swarm_summary:
+        swarm_detail = {
+            "summary": swarm_summary,
+            "tasks": list(swarm_state.get("tasks") or []),
+            "recent_posts": list((swarm_state.get("posts") or [])[-12:]),
+        }
 
     script_hint = "python3 ~/.agents/skills/okf-flow/scripts/okf_flow.py"
     q_root = shlex.quote(target["flow_root_str"])
@@ -617,6 +637,14 @@ def collect_run_detail(
             "cmd": f"{script_hint} finish --root {q_root} --run {q_run} --status completed",
         },
     ]
+    if swarm_detail:
+        commands.insert(
+            1,
+            {
+                "label": "查看 Swarm 分片与黑板状态 (swarm status)",
+                "cmd": f"{script_hint} swarm status --root {q_root} --run {q_run}",
+            },
+        )
 
     return HTTPStatus.OK, {
         "ok": True,
@@ -642,6 +670,7 @@ def collect_run_detail(
         }
         if step_spec
         else None,
+        "swarm": swarm_detail,
         "artifacts": artifacts,
         "commands": commands,
     }

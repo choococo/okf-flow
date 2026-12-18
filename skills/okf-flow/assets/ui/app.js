@@ -741,6 +741,10 @@
     const metaParts = [c.flow || "development"];
     if (c.risk_level) metaParts.push(c.risk_level);
     if (c.release_badge) metaParts.push(c.release_badge);
+    const sw = c.swarm;
+    const swarmBadge = sw
+      ? `<span class="swarm-chip ${sw.blocked > 0 ? "blocked" : sw.ready_for_review ? "ready" : ""}">Swarm ${sw.done}/${sw.total}${sw.blocked > 0 ? ` · ${sw.blocked} 阻塞` : ""}</span>`
+      : "";
 
     return `
       <article class="run-card" data-project-id="${escapeHtml(c.project_id)}" data-run-id="${escapeHtml(c.run_id)}" tabindex="0">
@@ -750,7 +754,7 @@
             <span class="run-card-stage">${escapeHtml(c.stage)}</span>
             <span>${escapeHtml(c.stage_name)}</span>
           </span>
-          <span>${escapeHtml(c.age_label)}</span>
+          <span>${swarmBadge}${escapeHtml(c.age_label)}</span>
         </div>
         <div class="run-card-title">${escapeHtml(c.title)}</div>
         <div class="run-card-foot">
@@ -802,8 +806,49 @@
     if (!detail) return;
     const c = detail.card;
     const step = detail.step_spec;
+    const swarm = detail.swarm;
     const artifacts = detail.artifacts || [];
     const activeArt = artifacts.find((a) => a.name === state.drawerArtifactName) || artifacts[0];
+
+    const swarmSectionHtml = swarm
+      ? `
+        <div>
+          <div class="section-label">Swarm 并行分片与共享黑板 · ${swarm.summary.done}/${swarm.summary.total} 完成${swarm.summary.blocked > 0 ? ` · ${swarm.summary.blocked} 阻塞` : ""}</div>
+          <div class="swarm-slice-list">
+            ${(swarm.tasks || [])
+              .map(
+                (t) => `
+                  <div class="swarm-slice-row">
+                    <div class="swarm-slice-top">
+                      <span class="mono" style="font-weight:600;">${escapeHtml(t.id)}</span>
+                      <span class="swarm-role-tag">${escapeHtml(t.role)} · ${escapeHtml(t.workspace_mode || "inherit")}</span>
+                      <span class="swarm-status-pill st-${escapeHtml(t.status || "pending")}">${escapeHtml(t.status || "pending")}</span>
+                      ${t.owner ? `<span class="muted">@${escapeHtml(t.owner)}</span>` : ""}
+                    </div>
+                    <div class="swarm-slice-scope">${escapeHtml(t.scope || "—")}</div>
+                    ${t.summary ? `<div class="swarm-slice-summary">${escapeHtml(t.summary)}</div>` : ""}
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+          ${
+            (swarm.recent_posts || []).length
+              ? `<div class="swarm-post-list">
+                  ${swarm.recent_posts
+                    .slice(-6)
+                    .reverse()
+                    .map(
+                      (p) =>
+                        `<div class="swarm-post-item"><span class="swarm-post-kind kind-${escapeHtml(p.kind || "info")}">${escapeHtml((p.kind || "info").toUpperCase())}</span><span class="mono">@${escapeHtml(p.worker || "coordinator")}</span>${p.task_id ? `<span class="mono muted">(${escapeHtml(p.task_id)})</span>` : ""}<span>${escapeHtml(p.message || "")}</span></div>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+        </div>
+      `
+      : "";
 
     $("drawerTitle").textContent = c.title;
     $("drawerSubtitle").textContent = `${detail.project.name} · ${c.run_id}`;
@@ -821,6 +866,8 @@
             : ""
         }
       </dl>
+
+      ${swarmSectionHtml}
 
       <div>
         <div class="section-label">阶段产物</div>

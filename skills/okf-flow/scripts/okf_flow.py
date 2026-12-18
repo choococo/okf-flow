@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.5.0).
+"""okf_flow.py — Zero-dependency OKF-Native Agent Coding Workflow CLI engine (v0.6.0).
 
 Pure Python 3 standard library implementation combining OKF v0.3 theory with
 proven industry SDD & agent-verification patterns:
@@ -23,6 +23,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import html
 import json
@@ -39,11 +40,16 @@ from pathlib import Path
 from typing import Any
 
 try:
+    import fcntl
+except ImportError:  # pragma: no cover (non-POSIX)
+    fcntl = None  # type: ignore[assignment]
+
+try:
     import tomllib  # Python 3.11+
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 ASSETS_DIR = SKILL_DIR / "assets"
@@ -4345,6 +4351,7 @@ def collect_board_data(
                     "is_readonly": is_readonly,
                     "is_updated_today": is_updated_today,
                     "artifacts": artifacts,
+                    "swarm": summarize_run_swarm(rdir),
                     "run_md": str(rdir / "run.md"),
                 }
             )
@@ -5234,6 +5241,664 @@ def cmd_ui(args: argparse.Namespace) -> int:
         return emit({"ok": False, "error": f"Failed to start UI server: {exc}"}, bool(args.json), code=2)
 
 
+# ---------------------------------------------------------------------------
+# Host-Agnostic Multi-Worker Swarm Blackboard, Sharded Slices & Brief Generator
+# ---------------------------------------------------------------------------
+
+SWARM_ROLES = ("author", "reviewer", "verifier")
+SWARM_POST_KINDS = ("info", "handoff", "decision", "blocker")
+SWARM_ROLE_WORKSPACE: dict[str, str] = {
+    "author": "share",
+    "reviewer": "inherit",
+    "verifier": "inherit",
+}
+_SWARM_TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+
+
+def _swarm_dir(run_dir: Path) -> Path:
+    return run_dir / "swarm"
+
+
+def _swarm_state_path(run_dir: Path) -> Path:
+    return _swarm_dir(run_dir) / "tasks.json"
+
+
+def _swarm_board_path(run_dir: Path) -> Path:
+    return _swarm_dir(run_dir) / "board.md"
+
+
+def _atomic_write_utf8(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+@contextlib.contextmanager
+def _swarm_lock(run_dir: Path):
+    sdir = _swarm_dir(run_dir)
+    sdir.mkdir(parents=True, exist_ok=True)
+    lock_path = sdir / ".swarm.lock"
+    fh = lock_path.open("a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        fh.close()
+
+
+def load_swarm_state(run_dir: Path) -> dict[str, Any] | None:
+    spath = _swarm_state_path(run_dir)
+    if not spath.is_file():
+        return None
+    try:
+        raw = json.loads(spath.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    raw.setdefault("tasks", [])
+    raw.setdefault("posts", [])
+    return raw
+
+
+def summarize_run_swarm(run_dir: Path) -> dict[str, Any] | None:
+    """Return a compact Swarm progress summary for board cards, or None if unused."""
+    state = load_swarm_state(run_dir)
+    if not state:
+        return None
+    tasks = state.get("tasks") or []
+    if not isinstance(tasks, list) or not tasks:
+        return None
+    total = len(tasks)
+    done = sum(1 for t in tasks if t.get("status") == "done")
+    claimed = sum(1 for t in tasks if t.get("status") == "claimed")
+    blocked = sum(1 for t in tasks if t.get("status") == "blocked")
+    pending = total - done - claimed - blocked
+    return {
+        "total": total,
+        "done": done,
+        "claimed": claimed,
+        "blocked": blocked,
+        "pending": pending,
+        "ready_for_review": total > 0 and done == total,
+        "posts_count": len(state.get("posts") or []),
+        "updated_at": str(state.get("updated_at") or ""),
+    }
+
+
+def _render_swarm_board_md(
+    run_id: str,
+    run_meta: dict[str, Any],
+    state: dict[str, Any],
+) -> str:
+    tasks = state.get("tasks") or []
+    posts = state.get("posts") or []
+    done = sum(1 for t in tasks if t.get("status") == "done")
+    blocked = sum(1 for t in tasks if t.get("status") == "blocked")
+    title = str(run_meta.get("title") or run_id)
+
+    lines = [
+        f"# Swarm Shared Blackboard — {title}",
+        "",
+        f"> Run: [[runs/{run_id}/run|{run_id}]] · Stage: `{run_meta.get('stage', 'G3')}` · "
+        f"Progress: **{done}/{len(tasks)} done**" + (f" · **{blocked} blocked**" if blocked else ""),
+        "",
+        "## Worker Slices",
+        "",
+        "| Task ID | Role | Workspace | Status | Owner | Scope | Brief |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for t in tasks:
+        tid = str(t.get("id") or "")
+        role = str(t.get("role") or "author")
+        wmode = str(t.get("workspace_mode") or SWARM_ROLE_WORKSPACE.get(role, "inherit"))
+        st = str(t.get("status") or "pending")
+        owner = str(t.get("owner") or "—")
+        scope = str(t.get("scope") or "—").replace("|", "\\|")
+        brief_rel = str(t.get("brief_path") or f"swarm/briefs/{tid}.md")
+        lines.append(f"| `{tid}` | `{role}` | `{wmode}` | `{st}` | {owner} | {scope} | `{brief_rel}` |")
+
+    lines.extend(["", "## Shared Handoff & Blocker Log", ""])
+    if posts:
+        for post in posts[-50:]:
+            ts = str(post.get("ts") or "")
+            worker = str(post.get("worker") or "coordinator")
+            kind = str(post.get("kind") or "info").upper()
+            task_tag = f" `{post['task_id']}`" if post.get("task_id") else ""
+            msg = str(post.get("message") or "").strip()
+            lines.append(f"- `{ts}` **[{kind}]** @{worker}{task_tag}: {msg}")
+    else:
+        lines.append("- （暂无公共留言）")
+
+    fm = {
+        "type": "swarm-board",
+        "id": f"runs/{run_id}/swarm/board",
+        "title": f"Swarm Blackboard ({run_id})",
+        "run_id": run_id,
+        "updated_at": today_str(),
+        "tags": ["okf-flow", "swarm"],
+    }
+    return dump_frontmatter(fm, "\n".join(lines) + "\n")
+
+
+def _render_worker_brief_md(
+    flow_root: Path,
+    run_id: str,
+    run_meta: dict[str, Any],
+    profile: dict[str, Any],
+    task: dict[str, Any],
+    all_tasks: list[dict[str, Any]],
+) -> str:
+    tid = str(task["id"])
+    role = str(task.get("role") or "author")
+    wmode = str(task.get("workspace_mode") or SWARM_ROLE_WORKSPACE.get(role, "inherit"))
+    scope = str(task.get("scope") or "See G1/G2 artifacts")
+    ac_ids = list(task.get("ac_ids") or [])
+    peer_scopes = [
+        f"- `{p['id']}` ({p.get('role', 'author')}): {p.get('scope') or '—'}"
+        for p in all_tasks
+        if p["id"] != tid
+    ]
+    proj_cfg = profile.get("project") or {}
+    okf_brain = str(proj_cfg.get("okf_brain") or "").strip()
+    base_branch = str(run_meta.get("base_branch") or proj_cfg.get("base_branch") or "main")
+    cli_hint = "python3 ~/.agents/skills/okf-flow/scripts/okf_flow.py"
+    q_root = shlex.quote(str(flow_root))
+    q_run = shlex.quote(run_id)
+
+    if role == "author":
+        role_rules = [
+            '- **Workspace Isolation**: Use an isolated working copy (`workspace: "share"` in Antigravity `/swarm`, or a dedicated `git worktree`) so parallel authors never collide.',
+            f"- **Owned Boundary**: Edit ONLY files inside your assigned scope (`{scope}`). Never modify files owned by sibling slices without posting a handoff on `swarm/board.md`.",
+            "- **Verification**: Run targeted unit tests/lints before calling `swarm complete`.",
+        ]
+    elif role == "reviewer":
+        role_rules = [
+            '- **Read-Only Isolation**: Stay in `workspace: "inherit"` (strict read-only; do NOT modify source files).',
+            f"- **Independent Review**: Compare `git diff {base_branch}..HEAD` against `g1-scope.md` / `g2-spec.md` and every `AC-xx`, then record verdict in `p5-review.md`.",
+            "- **Conflict Check**: Flag scope drift, untested risky paths, and security regressions explicitly on `swarm/board.md`.",
+        ]
+    else:
+        role_rules = [
+            '- **Verification Mode**: Stay in `workspace: "inherit"`; run build, test, lint, and end-to-end verification against `AC-xx` without rewriting feature logic.',
+            "- **Evidence First**: Post exact command outputs and failing test IDs to `swarm/board.md` (use `--kind blocker` if any gate fails).",
+        ]
+
+    lines = [
+        f"# Worker Brief: `{tid}` ({role})",
+        "",
+        "> Host-agnostic brief for Antigravity `/swarm`, Claude Code Subagents/Teams, Codex, or ZCode.",
+        f"> Run: `{run_id}` · Title: **{run_meta.get('title') or run_id}** · Base branch: `{base_branch}`",
+        "",
+        "## 1. Ownership & Done Criteria",
+        "",
+        f"- **Task ID**: `{tid}`",
+        f"- **Role**: `{role}` (recommended workspace mode: `{wmode}`)",
+        f"- **Owned Scope**: `{scope}`",
+        f"- **Assigned AC**: {', '.join(f'`{a}`' for a in ac_ids) if ac_ids else 'Follow run `g1-scope.md` / `g2-spec.md`'}",
+        "- **Done When**: Changes/checks in owned scope pass cleanly, artifacts are listed, and `swarm complete` is recorded on the shared blackboard.",
+        "",
+        "## 2. Role Guardrails",
+        "",
+        *role_rules,
+        "",
+        "## 3. Sibling Slices (Do Not Overlap)",
+        "",
+        *(peer_scopes if peer_scopes else ["- （当前无其他并行分片）"]),
+        "",
+        "## 4. Shared Blackboard Commands (Required)",
+        "",
+        "```bash",
+        "# 1) Claim this slice when starting",
+        f"{cli_hint} swarm claim {tid} --worker {tid} --root {q_root} --run {q_run}",
+        "",
+        "# 2) Post handoffs, decisions, or blockers publicly (never rely on private chatter)",
+        f'{cli_hint} swarm post --worker {tid} --task {tid} --kind handoff --message "..." --root {q_root} --run {q_run}',
+        "",
+        "# 3) Mark slice done with concise summary & artifacts",
+        f'{cli_hint} swarm complete {tid} --worker {tid} --summary "..." --root {q_root} --run {q_run}',
+        "```",
+        "",
+        "## 5. Shared OKF Memory Safety",
+        "",
+        f"- **OKF Brain**: `{okf_brain or '(not configured in profile.toml)'}`",
+        "- Always read shared project constraints before editing, and capture new gotchas via `journals/` (Stage-1) rather than force-overwriting `protected`/`verified` concepts — conflicting rules will route through `okf-memory` `ConflictCandidate` review.",
+    ]
+
+    fm = {
+        "type": "swarm-brief",
+        "id": f"runs/{run_id}/swarm/briefs/{tid}",
+        "title": f"Worker Brief: {tid}",
+        "run_id": run_id,
+        "task_id": tid,
+        "role": role,
+        "updated_at": today_str(),
+        "tags": ["okf-flow", "swarm", role],
+    }
+    return dump_frontmatter(fm, "\n".join(lines) + "\n")
+
+
+def _parse_swarm_task_spec(raw: str) -> dict[str, Any]:
+    parts = [p.strip() for p in raw.split(":", 2)]
+    raw_id = parts[0] if parts else ""
+    tid = slugify(raw_id)
+    if not tid or not _SWARM_TASK_ID_RE.match(tid):
+        raise ValueError(f"Invalid swarm task id `{raw_id}` (use lowercase letters, digits, - or _).")
+    role = (parts[1].lower() if len(parts) >= 2 and parts[1] else "author").strip()
+    if role not in SWARM_ROLES:
+        raise ValueError(f"Unsupported swarm role `{role}`; choose from {', '.join(SWARM_ROLES)}.")
+    scope = parts[2].strip() if len(parts) >= 3 else ""
+    return {
+        "id": tid,
+        "role": role,
+        "workspace_mode": SWARM_ROLE_WORKSPACE[role],
+        "scope": scope or f"Owned scope for `{tid}`",
+        "ac_ids": [],
+        "status": "pending",
+        "owner": "",
+        "worktree": "",
+        "summary": "",
+        "artifacts": [],
+        "brief_path": f"swarm/briefs/{tid}.md",
+        "updated_at": now_iso(),
+    }
+
+
+def _derive_swarm_tasks_from_spec(
+    run_dir: Path,
+    profile: dict[str, Any],
+) -> list[dict[str, Any]]:
+    ac_ids: list[str] = []
+    for fname in ("g1-scope.md", "g2-spec.md"):
+        p = run_dir / fname
+        if p.is_file():
+            for aid in extract_ac_ids(p.read_text(encoding="utf-8", errors="replace")):
+                if aid not in ac_ids:
+                    ac_ids.append(aid)
+
+    modules = profile.get("modules") or []
+    tasks: list[dict[str, Any]] = []
+    if isinstance(modules, list) and modules:
+        for mod in modules:
+            if not isinstance(mod, dict):
+                continue
+            mname = slugify(str(mod.get("name") or "module")) or "module"
+            mpath = str(mod.get("path") or mname)
+            tasks.append(
+                {
+                    "id": mname,
+                    "role": "author",
+                    "workspace_mode": "share",
+                    "scope": mpath,
+                    "ac_ids": list(ac_ids),
+                    "status": "pending",
+                    "owner": "",
+                    "worktree": "",
+                    "summary": "",
+                    "artifacts": [],
+                    "brief_path": f"swarm/briefs/{mname}.md",
+                    "updated_at": now_iso(),
+                }
+            )
+    elif ac_ids:
+        for idx, aid in enumerate(ac_ids, start=1):
+            tid = slugify(aid.lower()) or f"slice-{idx}"
+            tasks.append(
+                {
+                    "id": tid,
+                    "role": "author",
+                    "workspace_mode": "share",
+                    "scope": f"Deliver acceptance criterion {aid}",
+                    "ac_ids": [aid],
+                    "status": "pending",
+                    "owner": "",
+                    "worktree": "",
+                    "summary": "",
+                    "artifacts": [],
+                    "brief_path": f"swarm/briefs/{tid}.md",
+                    "updated_at": now_iso(),
+                }
+            )
+    else:
+        tasks.append(
+            {
+                "id": "impl-core",
+                "role": "author",
+                "workspace_mode": "share",
+                "scope": "Core implementation slice (see g1-scope.md)",
+                "ac_ids": [],
+                "status": "pending",
+                "owner": "",
+                "worktree": "",
+                "summary": "",
+                "artifacts": [],
+                "brief_path": "swarm/briefs/impl-core.md",
+                "updated_at": now_iso(),
+            }
+        )
+    return tasks
+
+
+def _save_swarm_state(
+    run_dir: Path,
+    run_meta: dict[str, Any],
+    state: dict[str, Any],
+) -> None:
+    run_id = str(run_meta.get("run_id") or run_dir.name)
+    state["updated_at"] = now_iso()
+    _atomic_write_utf8(_swarm_state_path(run_dir), json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    _atomic_write_utf8(_swarm_board_path(run_dir), _render_swarm_board_md(run_id, run_meta, state))
+
+
+def cmd_swarm(args: argparse.Namespace) -> int:
+    flow_root = resolve_flow_root(args.root)
+    try:
+        run_dir, meta, body = resolve_run(flow_root, args.run)
+    except LookupError as exc:
+        return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+
+    run_id = str(meta.get("run_id") or run_dir.name)
+    profile = load_profile(flow_root)
+    subaction = args.swarm_action
+
+    if subaction == "plan":
+        with _swarm_lock(run_dir):
+            existing = load_swarm_state(run_dir)
+            if existing and not args.force:
+                return emit(
+                    {
+                        "ok": False,
+                        "error": f"Swarm plan already exists for `{run_id}` (pass --force to replace).",
+                    },
+                    args.json,
+                    code=1,
+                )
+            tasks: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            if args.task:
+                for spec in args.task:
+                    try:
+                        parsed = _parse_swarm_task_spec(spec)
+                    except ValueError as exc:
+                        return emit({"ok": False, "error": str(exc)}, args.json, code=2)
+                    if parsed["id"] in seen_ids:
+                        return emit(
+                            {"ok": False, "error": f"Duplicate swarm task id `{parsed['id']}`."},
+                            args.json,
+                            code=2,
+                        )
+                    seen_ids.add(parsed["id"])
+                    tasks.append(parsed)
+            elif args.from_spec:
+                for parsed in _derive_swarm_tasks_from_spec(run_dir, profile):
+                    if parsed["id"] not in seen_ids:
+                        seen_ids.add(parsed["id"])
+                        tasks.append(parsed)
+            else:
+                return emit(
+                    {"ok": False, "error": "Specify at least one --task `id[:role[:scope]]` or --from-spec."},
+                    args.json,
+                    code=2,
+                )
+
+            if args.with_verifier and "qa-verifier" not in seen_ids:
+                seen_ids.add("qa-verifier")
+                tasks.append(
+                    _parse_swarm_task_spec("qa-verifier:verifier:Run tests, lints, and AC verification")
+                )
+            if args.with_reviewer and "p5-reviewer" not in seen_ids:
+                seen_ids.add("p5-reviewer")
+                tasks.append(_parse_swarm_task_spec("p5-reviewer:reviewer:Independent P5 diff and AC review"))
+
+            ts = now_iso()
+            state: dict[str, Any] = {
+                "version": 1,
+                "run_id": run_id,
+                "updated_at": ts,
+                "tasks": tasks,
+                "posts": [
+                    {
+                        "ts": ts,
+                        "worker": "coordinator",
+                        "kind": "info",
+                        "task_id": "",
+                        "message": f"Planned {len(tasks)} parallel worker slice(s): {', '.join(t['id'] for t in tasks)}",
+                    }
+                ],
+            }
+            brief_paths: list[str] = []
+            for t in tasks:
+                bpath = run_dir / t["brief_path"]
+                _atomic_write_utf8(
+                    bpath,
+                    _render_worker_brief_md(flow_root, run_id, meta, profile, t, tasks),
+                )
+                brief_paths.append(str(bpath))
+            _save_swarm_state(run_dir, meta, state)
+            slice_labels = ", ".join(f"`{t['id']}`" for t in tasks)
+            append_run_log(
+                run_dir,
+                meta,
+                body,
+                f"Planned Swarm blackboard with {len(tasks)} slice(s): {slice_labels}.",
+            )
+
+        return emit(
+            {
+                "ok": True,
+                "run_id": run_id,
+                "board_path": str(_swarm_board_path(run_dir)),
+                "tasks_path": str(_swarm_state_path(run_dir)),
+                "task_count": len(tasks),
+                "tasks": tasks,
+                "briefs": brief_paths,
+            },
+            args.json,
+            code=0,
+        )
+
+    if subaction == "status":
+        state = load_swarm_state(run_dir)
+        if not state:
+            return emit(
+                {"ok": False, "error": f"No Swarm plan found for `{run_id}`. Run `swarm plan` first."},
+                args.json,
+                code=2,
+            )
+        summary = summarize_run_swarm(run_dir) or {}
+        return emit(
+            {
+                "ok": True,
+                "run_id": run_id,
+                "board_path": str(_swarm_board_path(run_dir)),
+                "summary": summary,
+                "tasks": state.get("tasks") or [],
+                "recent_posts": (state.get("posts") or [])[-10:],
+            },
+            args.json,
+            code=0,
+        )
+
+    if subaction == "claim":
+        tid = slugify(args.task_id or "")
+        worker = (args.worker or "").strip()
+        if not tid or not worker:
+            return emit(
+                {"ok": False, "error": "swarm claim requires <task_id> and --worker."}, args.json, code=2
+            )
+        with _swarm_lock(run_dir):
+            state = load_swarm_state(run_dir)
+            if not state:
+                return emit({"ok": False, "error": f"No Swarm plan found for `{run_id}`."}, args.json, code=2)
+            target = next((t for t in state["tasks"] if t.get("id") == tid), None)
+            if target is None:
+                return emit({"ok": False, "error": f"Swarm task `{tid}` not found."}, args.json, code=2)
+            prev_owner = str(target.get("owner") or "")
+            if target.get("status") == "done" and not args.force:
+                return emit(
+                    {"ok": False, "error": f"Swarm task `{tid}` is already done (pass --force to reclaim)."},
+                    args.json,
+                    code=1,
+                )
+            if prev_owner and prev_owner != worker and target.get("status") == "claimed" and not args.force:
+                return emit(
+                    {
+                        "ok": False,
+                        "error": f"Swarm task `{tid}` is already claimed by `{prev_owner}` (pass --force to take over).",
+                    },
+                    args.json,
+                    code=1,
+                )
+            ts = now_iso()
+            target["status"] = "claimed"
+            target["owner"] = worker
+            if args.worktree:
+                target["worktree"] = str(Path(args.worktree).expanduser())
+            target["updated_at"] = ts
+            wt_note = f" (worktree: `{target['worktree']}`)" if target.get("worktree") else ""
+            state["posts"].append(
+                {
+                    "ts": ts,
+                    "worker": worker,
+                    "kind": "info",
+                    "task_id": tid,
+                    "message": f"Claimed slice `{tid}`{wt_note}.",
+                }
+            )
+            _save_swarm_state(run_dir, meta, state)
+        return emit(
+            {
+                "ok": True,
+                "run_id": run_id,
+                "task": target,
+                "brief_path": str(run_dir / target["brief_path"]),
+                "board_path": str(_swarm_board_path(run_dir)),
+            },
+            args.json,
+            code=0,
+        )
+
+    if subaction == "post":
+        worker = (args.worker or "").strip()
+        message = (args.message or "").strip()
+        kind = (args.kind or "info").strip().lower()
+        tid = slugify(args.task or "") if args.task else ""
+        if not worker or not message:
+            return emit(
+                {"ok": False, "error": "swarm post requires --worker and --message."},
+                args.json,
+                code=2,
+            )
+        if kind not in SWARM_POST_KINDS:
+            return emit(
+                {
+                    "ok": False,
+                    "error": f"Invalid --kind `{kind}`; choose from {', '.join(SWARM_POST_KINDS)}.",
+                },
+                args.json,
+                code=2,
+            )
+        with _swarm_lock(run_dir):
+            state = load_swarm_state(run_dir)
+            if not state:
+                return emit({"ok": False, "error": f"No Swarm plan found for `{run_id}`."}, args.json, code=2)
+            ts = now_iso()
+            if tid:
+                target = next((t for t in state["tasks"] if t.get("id") == tid), None)
+                if target is None:
+                    return emit({"ok": False, "error": f"Swarm task `{tid}` not found."}, args.json, code=2)
+                if kind == "blocker":
+                    target["status"] = "blocked"
+                    target["updated_at"] = ts
+            post = {
+                "ts": ts,
+                "worker": worker,
+                "kind": kind,
+                "task_id": tid,
+                "message": message,
+            }
+            state["posts"].append(post)
+            _save_swarm_state(run_dir, meta, state)
+        return emit(
+            {"ok": True, "run_id": run_id, "post": post, "board_path": str(_swarm_board_path(run_dir))},
+            args.json,
+            code=0,
+        )
+
+    if subaction == "complete":
+        tid = slugify(args.task_id or "")
+        worker = (args.worker or "").strip()
+        summary = (args.summary or "").strip()
+        if not tid or not worker or not summary:
+            return emit(
+                {"ok": False, "error": "swarm complete requires <task_id>, --worker, and --summary."},
+                args.json,
+                code=2,
+            )
+        with _swarm_lock(run_dir):
+            state = load_swarm_state(run_dir)
+            if not state:
+                return emit({"ok": False, "error": f"No Swarm plan found for `{run_id}`."}, args.json, code=2)
+            target = next((t for t in state["tasks"] if t.get("id") == tid), None)
+            if target is None:
+                return emit({"ok": False, "error": f"Swarm task `{tid}` not found."}, args.json, code=2)
+            ts = now_iso()
+            target["status"] = "done"
+            target["owner"] = worker
+            target["summary"] = summary
+            existing_arts = list(target.get("artifacts") or [])
+            for art in args.artifact or []:
+                cleaned_art = str(art).strip()
+                if cleaned_art and cleaned_art not in existing_arts:
+                    existing_arts.append(cleaned_art)
+            target["artifacts"] = existing_arts
+            target["updated_at"] = ts
+            state["posts"].append(
+                {
+                    "ts": ts,
+                    "worker": worker,
+                    "kind": "handoff",
+                    "task_id": tid,
+                    "message": f"Completed `{tid}`: {summary}",
+                }
+            )
+            _save_swarm_state(run_dir, meta, state)
+            swarm_sum = summarize_run_swarm(run_dir) or {}
+            if swarm_sum.get("ready_for_review"):
+                append_run_log(
+                    run_dir,
+                    meta,
+                    body,
+                    f"All {swarm_sum['total']} Swarm worker slice(s) completed; ready for P5 review.",
+                )
+        return emit(
+            {
+                "ok": True,
+                "run_id": run_id,
+                "task": target,
+                "summary": swarm_sum,
+                "board_path": str(_swarm_board_path(run_dir)),
+            },
+            args.json,
+            code=0,
+        )
+
+    return emit({"ok": False, "error": f"Unsupported swarm action: {subaction}"}, args.json, code=2)
+
+
 def cmd_schema(args: argparse.Namespace) -> int:
     schema = {
         "name": "okf-flow",
@@ -5273,6 +5938,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
             "projects",
             "board",
             "ui",
+            "swarm",
             "guard",
             "hook-eval",
             "release",
@@ -5536,6 +6202,62 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ui.add_argument("--open", action="store_true", help="Open Web console in default browser")
     p_ui.set_defaults(func=cmd_ui)
+
+    p_swarm = sub.add_parser(
+        "swarm",
+        help="Host-agnostic multi-worker Swarm blackboard, sharded slices, and worker briefs",
+    )
+    swarm_sub = p_swarm.add_subparsers(dest="swarm_action", required=True)
+
+    p_sp = swarm_sub.add_parser("plan", help="Scaffold sharded worker slices, board.md, and briefs/*.md")
+    add_common(p_sp)
+    p_sp.add_argument("--run", help="Run ID")
+    p_sp.add_argument(
+        "--task",
+        action="append",
+        help="Worker slice spec `id[:role[:scope]]` (repeatable; roles: author, reviewer, verifier)",
+    )
+    p_sp.add_argument(
+        "--from-spec",
+        action="store_true",
+        help="Auto-derive slices from profile [[modules]] or AC-xx items in g1-scope.md/g2-spec.md",
+    )
+    p_sp.add_argument("--with-reviewer", action="store_true", help="Append read-only P5 reviewer slice")
+    p_sp.add_argument("--with-verifier", action="store_true", help="Append QA verifier slice")
+    p_sp.add_argument("--force", action="store_true", help="Overwrite existing swarm plan for this run")
+    p_sp.set_defaults(func=cmd_swarm)
+
+    p_ss = swarm_sub.add_parser("status", help="Show Swarm slice progress and recent blackboard handoffs")
+    add_common(p_ss)
+    p_ss.add_argument("--run", help="Run ID")
+    p_ss.set_defaults(func=cmd_swarm)
+
+    p_sc = swarm_sub.add_parser("claim", help="Atomically claim a worker slice on the shared blackboard")
+    add_common(p_sc)
+    p_sc.add_argument("task_id", help="Target slice ID")
+    p_sc.add_argument("--worker", required=True, help="Worker name (e.g. api-author)")
+    p_sc.add_argument("--worktree", help="Optional isolated worktree path")
+    p_sc.add_argument("--force", action="store_true", help="Force reclaim an already claimed/done slice")
+    p_sc.add_argument("--run", help="Run ID")
+    p_sc.set_defaults(func=cmd_swarm)
+
+    p_spost = swarm_sub.add_parser("post", help="Append a handoff, decision, or blocker to swarm/board.md")
+    add_common(p_spost)
+    p_spost.add_argument("--worker", required=True, help="Worker name")
+    p_spost.add_argument("--message", required=True, help="Message body")
+    p_spost.add_argument("--kind", choices=list(SWARM_POST_KINDS), default="info")
+    p_spost.add_argument("--task", help="Optional related slice ID")
+    p_spost.add_argument("--run", help="Run ID")
+    p_spost.set_defaults(func=cmd_swarm)
+
+    p_sdone = swarm_sub.add_parser("complete", help="Mark a worker slice done with summary and artifacts")
+    add_common(p_sdone)
+    p_sdone.add_argument("task_id", help="Completed slice ID")
+    p_sdone.add_argument("--worker", required=True, help="Worker name")
+    p_sdone.add_argument("--summary", required=True, help="Concise completion summary")
+    p_sdone.add_argument("--artifact", action="append", help="Delivered artifact path (repeatable)")
+    p_sdone.add_argument("--run", help="Run ID")
+    p_sdone.set_defaults(func=cmd_swarm)
 
     p_guard = sub.add_parser(
         "guard", help="Check whether an action, commit msg, branch, bash cmd, or SQL is permitted"

@@ -7,7 +7,7 @@
 
 [English](./README.md) | **中文**
 
-> **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.5.0）** —— 融合多 Flow 模板（标准/轻量/专项 SOP）、L0–L3 风险分级自动选模、5 种细粒度阶段门禁（含按需 SQL 核验）、能力与变量预检（`doctor`）、AC 需求完整度自动核对、跨工具全局看板与本机只读 Web 控制台（`ui`，`127.0.0.1:8765`）、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
+> **基于 OKF（Open Knowledge Format）理论的零依赖 Agent 研发工作流引擎与 Skills 套件（v0.6.0）** —— 融合多 Flow 模板（标准/轻量/专项 SOP）、L0–L3 风险分级自动选模、5 种细粒度阶段门禁（含按需 SQL 核验）、能力与变量预检（`doctor`）、AC 需求完整度自动核对、跨工具全局看板与本机只读 Web 控制台（`ui`，`127.0.0.1:8765`）、多 Worker Swarm 共享黑板（`swarm`）、多语言预设（Python / Java / Go / TypeScript）、多平台发布流水线与宿主 Hook 硬拦截，把 AI 编程变成可追踪、可审查、可沉淀的规范工程流。
 
 完全遵循开放的 [Agent Skills (`agentskills.io`)](https://agentskills.io) 标准，纯 Python 3 标准库零依赖，支持 **Claude Code、Codex、Antigravity、WorkBuddy、CodeBuddy、ZCode** 开箱即用，并与 `okf-skill` / `okf-memory` / `okf-graph` 原生协议互通。
 
@@ -59,6 +59,8 @@
 - **跨工具全局注册表、看板与本机只读 Web 控制台（`projects` / `board` / `ui` / `finish` / `clean`）**：
   - 自动维护 `~/.okf-flow/registry.toml`，把你在 **Codex / Antigravity / ZCode / Claude Code / Cursor / dsh** 等不同工具与多仓库/多 worktree 中推进的任务自动汇总；
   - `board --open` 生成单文件静态 HTML 快照；**`ui --open`** 启动零 Node.js 依赖的 Python 标准库本地只读 Web 控制台（`http://127.0.0.1:8765`），一站式聚合 **实时流程看板 + Markdown 产物抽屉预览**、**配置总览（项目卡片 + 流程/操作序列/详情与 TOML 源码三栏视图）** 及 **能力与环境预检中心（严格脱敏）**，强制只读（非 `GET`/`HEAD` 一律返回 `405`）。
+- **宿主无关多 Worker Swarm 共享黑板与 Brief 协议（`swarm`）**：
+  - 不另造多 Agent 调度运行时，而是为 **Antigravity `/swarm`、Claude Code Subagents/Teams、Codex、ZCode** 提供统一的多 Worker 分片台账（`.okf-flow/runs/<run-id>/swarm/`）：`swarm plan`（支持 `--from-spec` 从 `[[modules]]`/`AC-xx` 自动分片及 `--with-reviewer`/`--with-verifier`）、`swarm claim`（`fcntl` 文件锁防重复认领）、`swarm post`（公开交接/决策/阻塞流）、`swarm complete` 与自包含 `briefs/*.md` 生成，并在 `okf-flow ui` 看板卡片与详情抽屉实时展示进度。
 - **代码级门禁与宿主 Hook 硬拦截**：
   - `init-hooks --write` 一键生成 `PreToolUse` / `Stop` Hook，调用 `hook-eval` 拦截只读阶段改代码、`--no-verify`、强推/直推受保护分支、非只读 SQL 与未过门禁就提前收工。
 
@@ -166,7 +168,8 @@ $FLOW clean --closed --execute
 
 ## 文档与测试
 
-- **完整使用手册（个人/公司实战、与 `okf-skill` 联动）**：[docs/user-guide.md](./docs/user-guide.md)
+- **完整使用手册（个人/公司实战、分层变量、Swarm 黑板与 `okf-skill` 联动）**：[docs/user-guide.md](./docs/user-guide.md)
+- **版本更新记录（Keep a Changelog）**：[CHANGELOG.md](./CHANGELOG.md)
 - 完整架构设计文档：[docs/architecture.md](./docs/architecture.md)
 - 阶段契约说明：[skills/okf-flow/references/stage-contracts.md](./skills/okf-flow/references/stage-contracts.md)
 - Profile 与多语言/钩子协议：[skills/okf-flow/references/profile-schema.md](./skills/okf-flow/references/profile-schema.md)
